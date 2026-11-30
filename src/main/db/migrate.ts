@@ -6,6 +6,7 @@ import { migration004 } from './migrations/004_path_key';
 import { migration005 } from './migrations/005_search';
 import { migration006 } from './migrations/006_catalog_editing';
 import { migration007 } from './migrations/007_catalog_editing_fixes';
+import { migration008 } from './migrations/008_practice_player';
 
 export type Migration = {
   id: number;
@@ -21,6 +22,7 @@ export const migrations: Migration[] = [
   migration005,
   migration006,
   migration007,
+  migration008,
 ];
 
 export function applyMigrations(db: Database.Database, pending: readonly Migration[]): string[] {

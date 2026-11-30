@@ -2,7 +2,7 @@
 
 A small desktop app for cataloging a personal dance video library (zouk, kizomba and other social styles): lessons, post-lesson demos, social dances and performances. It indexes videos where they already live, on a local or external drive and in a Google Photos Takeout export, helps consolidate them into one library, and gives a fast way to find, tag and practice with them. Intended to be open source and installable by anyone, with no Python, Node or other setup required.
 
-> Status: Phases 0–3 are implemented. Phase 3 adds complete single and bulk catalog editing, extensible styles/instructors/tags, and lesson-demo links. Phases 4–6 are not built. Auto-update is not active.
+> Status: Phases 0–4 are implemented. Phase 4 adds secure source playback, practice controls, timestamp bookmarks, and playlists. Phases 5–6 are not built. Auto-update is not active.
 
 ## Developer setup
 
@@ -140,6 +140,8 @@ Phase 3 is complete. Select with click, Ctrl/⌘-click, or Shift-click; Ctrl/⌘
 Metadata saves have a session-only, 20-step LIFO undo history. Use the save notice's **Undo** button or Ctrl/⌘Z outside form fields; undo is disabled while the editor has unsaved changes. Bulk Title, Event, Notes, Style, and Date require their explicit **Clear … on all** action to clear every selected video. Lesson/demo link changes still apply immediately and are not part of metadata undo.
 
 **Phase 4 - Practice player.** Playback from source through a custom file protocol; speed 0.25x to 2x; mirror; A-B loop; frame step; searchable timestamp bookmarks; practice playlists. _Done when:_ smooth slow and mirrored playback from an external drive.
+
+Select one video and press **P** or **Enter**, or choose **Play**. In the player: **Space/K** plays or pauses; **J/L** and **Left/Right** seek 5 seconds; **Shift+Left/Right** seeks 1 second; **,/.** steps one frame (1/30 second when no frame rate is known); **[/]** or **-/=** changes speed; **1** resets to 1x; **M** mirrors; **A/B** sets a loop (B must be after A); **Shift+A** or **\\** clears it; **Ctrl/⌘B** adds a bookmark; and **Escape** closes. Playlist entries can be played, reordered, and removed from the sidebar; entries are removed automatically if their catalog content item is permanently deleted. Source videos are opened read-only and are never changed.
 
 **Phase 5 - Google Photos Takeout and consolidation.** Import extracted Takeout (one zip at a time), reading JSON sidecars for dates and albums. The catalog already groups identical files as one video with several locations. The consolidation report lists videos found in both places, only on the drive, and only in Google, so only the Google-only ones need copying to the drive. Copies happen only after approval. The app never deletes. _Done when:_ a sample Takeout reconciles correctly against a sample drive.
 

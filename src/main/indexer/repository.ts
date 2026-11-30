@@ -499,6 +499,11 @@ export function createRepository(db: Database.Database) {
             keepId,
             dropId,
           );
+          db.prepare(`UPDATE bookmarks SET video_id = ? WHERE video_id = ?`).run(keepId, dropId);
+          db.prepare(`UPDATE playlist_entries SET video_id = ? WHERE video_id = ?`).run(
+            keepId,
+            dropId,
+          );
           db.prepare(
             `INSERT OR IGNORE INTO video_instructors (video_id, instructor_id)
              SELECT ?, instructor_id FROM video_instructors WHERE video_id = ?`,

@@ -23,6 +23,8 @@ import {
 } from '../shared/search';
 import { FilterBar } from './FilterBar';
 import { DetailPanel } from './DetailPanel';
+import { Player } from './Player';
+import { Playlists } from './Playlists';
 
 type ViewMode = 'grid' | 'list';
 type CatalogView = 'library' | 'excluded';
@@ -65,6 +67,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<ViewMode>('grid');
   const [editingIds, setEditingIds] = useState<string[] | null>(null);
+  const [playing, setPlaying] = useState<VideoListItem | null>(null);
   const [editorDirty, setEditorDirty] = useState(false);
   const [editNotice, setEditNotice] = useState<{
     message: string;
@@ -164,7 +167,11 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         void undoEdit();
         return;
       }
-      if (editingIdsRef.current || (target instanceof Element && target.closest('.detail-panel')))
+      if (
+        playing ||
+        editingIdsRef.current ||
+        (target instanceof Element && target.closest('.detail-panel'))
+      )
         return;
       if (
         target instanceof Element &&
@@ -182,6 +189,15 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
       if (event.key.toLowerCase() === 'e' && currentSelected.size) {
         event.preventDefault();
         setEditingIds([...currentSelected]);
+      }
+      if (
+        (event.key.toLowerCase() === 'p' || event.key === 'Enter') &&
+        currentSelected.size === 1 &&
+        currentVideos
+      ) {
+        event.preventDefault();
+        const item = currentVideos.find((v) => currentSelected.has(v.id));
+        if (item) setPlaying(item);
       }
       if (event.key.toLowerCase() === 'f' && currentSelected.size === 1) {
         event.preventDefault();
@@ -235,7 +251,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     return () => window.removeEventListener('keydown', key);
     // reload intentionally reads the latest query and is recreated during render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, editingIds, editorDirty, selected, videos]);
+  }, [api, editingIds, editorDirty, selected, videos, playing]);
 
   const queryRef = useRef(query);
   queryRef.current = query;
@@ -524,6 +540,14 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
               </li>
             ))}
           </ul>
+          <Playlists
+            api={api}
+            selectedIds={[...selected]}
+            onPlay={(id) => {
+              const item = videos?.find((v) => v.id === id);
+              if (item) setPlaying(item);
+            }}
+          />
         </aside>
         <section className="catalog" aria-label="Videos">
           <div className="catalog-head">
@@ -619,6 +643,16 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
                   </button>
                   <button
                     type="button"
+                    disabled={selected.size !== 1}
+                    onClick={() => {
+                      const item = videos.find((v) => selected.has(v.id));
+                      if (item) setPlaying(item);
+                    }}
+                  >
+                    Play
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void onExclude()}
                     disabled={busy || selected.size === 0}
                   >
@@ -708,6 +742,18 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
               canUndo: true,
               token,
             });
+          }}
+        />
+      ) : null}
+      {playing ? (
+        <Player
+          api={api}
+          video={playing}
+          onClose={() => {
+            setPlaying(null);
+            queueMicrotask(() =>
+              listRef.current?.querySelector<HTMLElement>('[aria-selected=true]')?.focus(),
+            );
           }}
         />
       ) : null}

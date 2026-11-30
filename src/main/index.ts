@@ -26,6 +26,8 @@ import { collectHealth } from './health';
 import { createLibraryService, type LibraryService } from './libraryService';
 import { catalogPath, openCatalog } from './db/catalog';
 import { handleThumbProtocol, registerThumbScheme } from './thumbsProtocol';
+import { handleMediaProtocol, registerMediaScheme } from './mediaProtocol';
+import { createPracticeService, type PracticeService } from './practiceService';
 import {
   optionalUndoToken,
   parseVideoUpdate,
@@ -34,6 +36,9 @@ import {
   valueKind,
   videoId,
   videoIds,
+  bookmarkLabel,
+  finiteTime,
+  moveDelta,
 } from './ipcValidation';
 
 if (started) app.quit();
@@ -41,6 +46,7 @@ if (started) app.quit();
 // Stable folder name. The installer display name stays "Dance Library".
 app.setName('dance-library');
 registerThumbScheme();
+registerMediaScheme();
 
 function unpackagedEnv(name: string): string | undefined {
   if (app.isPackaged) return undefined;
@@ -106,7 +112,7 @@ function broadcastProgress(progress: ScanProgress): void {
   }
 }
 
-function registerIpc(service: LibraryService): void {
+function registerIpc(service: LibraryService, practice: PracticeService): void {
   ipcMain.handle(IpcChannels.getHealth, async (): Promise<AppHealth> => {
     const health = await collectHealth(app.getVersion(), app.getPath('userData'), catalogDb);
     const ffprobe = health.ffprobe.ok ? health.ffprobe.version : health.ffprobe.error;
@@ -214,6 +220,45 @@ function registerIpc(service: LibraryService): void {
   ipcMain.handle(IpcChannels.scanAll, (): Promise<ScanSummary> => {
     return service.scanAll(broadcastProgress);
   });
+  ipcMain.handle(IpcChannels.getPlaybackSource, (_e, id) =>
+    practice.getPlaybackSource(videoId(id)),
+  );
+  ipcMain.handle(IpcChannels.listBookmarks, (_e, id) => practice.listBookmarks(videoId(id)));
+  ipcMain.handle(IpcChannels.addBookmark, (_e, id, time, label) =>
+    practice.addBookmark(videoId(id), finiteTime(time), bookmarkLabel(label)),
+  );
+  ipcMain.handle(IpcChannels.updateBookmark, (_e, id, time, label) =>
+    practice.updateBookmark(videoId(id), finiteTime(time), bookmarkLabel(label)),
+  );
+  ipcMain.handle(IpcChannels.deleteBookmark, (_e, id) => practice.deleteBookmark(videoId(id)));
+  ipcMain.handle(IpcChannels.listPlaylists, () => practice.listPlaylists());
+  ipcMain.handle(IpcChannels.createPlaylist, (_e, name) =>
+    practice.createPlaylist(shortText(name)),
+  );
+  ipcMain.handle(IpcChannels.renamePlaylist, (_e, id, name) =>
+    practice.renamePlaylist(videoId(id), shortText(name)),
+  );
+  ipcMain.handle(IpcChannels.deletePlaylist, (_e, id) => practice.deletePlaylist(videoId(id)));
+  ipcMain.handle(IpcChannels.listPlaylistEntries, (_e, id) =>
+    practice.listPlaylistEntries(videoId(id)),
+  );
+  ipcMain.handle(IpcChannels.addPlaylistEntries, (_e, id, ids) =>
+    practice.addPlaylistEntries(videoId(id), videoIds(ids)),
+  );
+  ipcMain.handle(IpcChannels.removePlaylistEntry, (_e, id) =>
+    practice.removePlaylistEntry(videoId(id)),
+  );
+  ipcMain.handle(IpcChannels.movePlaylistEntry, (_e, id, delta) =>
+    practice.movePlaylistEntry(videoId(id), moveDelta(delta)),
+  );
+  ipcMain.handle(IpcChannels.setPlaylistEntryLoop, (_e, id, a, b) => {
+    const entryId = videoId(id);
+    if (a == null && b == null) return practice.setPlaylistEntryLoop(entryId, null, null);
+    const start = finiteTime(a),
+      end = finiteTime(b);
+    if (!(start < end)) throw new Error('Loop start must be before loop end.');
+    return practice.setPlaylistEntryLoop(entryId, start, end);
+  });
 
   ipcMain.handle(IpcChannels.viewReady, async (event) => {
     const picture = screenshotPath ? path.resolve(screenshotPath) : undefined;
@@ -247,7 +292,7 @@ function installProductionHeaders(): void {
       responseHeaders: {
         ...details.responseHeaders,
         'Content-Security-Policy': [
-          "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' dance-thumb:",
+          "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' dance-thumb:; media-src 'self' dl-media:",
         ],
       },
     });
@@ -270,8 +315,10 @@ void app.whenReady().then(async () => {
   catalogDb = openCatalog(catalogPath(userData));
   const thumbsDir = path.join(userData, 'thumbnails');
   const service = createLibraryService(catalogDb, thumbsDir);
+  const practice = createPracticeService(catalogDb);
   handleThumbProtocol(thumbsDir);
-  registerIpc(service);
+  handleMediaProtocol(catalogDb);
+  registerIpc(service, practice);
 
   if (importPath) {
     try {

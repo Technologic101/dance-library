@@ -20,6 +20,20 @@ export const IpcChannels = {
   linkLessonDemo: 'video-links:lesson-demo:add',
   unlinkLessonDemo: 'video-links:lesson-demo:remove',
   scanProgress: 'library:scan-progress',
+  getPlaybackSource: 'practice:source',
+  listBookmarks: 'bookmark:list',
+  addBookmark: 'bookmark:add',
+  updateBookmark: 'bookmark:update',
+  deleteBookmark: 'bookmark:delete',
+  listPlaylists: 'playlist:list',
+  createPlaylist: 'playlist:create',
+  renamePlaylist: 'playlist:rename',
+  deletePlaylist: 'playlist:delete',
+  listPlaylistEntries: 'playlist-entries:list',
+  addPlaylistEntries: 'playlist-entries:add',
+  removePlaylistEntry: 'playlist-entries:remove',
+  movePlaylistEntry: 'playlist-entries:move',
+  setPlaylistEntryLoop: 'playlist-entries:loop',
 } as const;
 
 export type DatabaseHealth = {
@@ -246,6 +260,28 @@ export type AddLibrariesResult = {
 };
 
 export type RemoveLibraryResult = { ok: true } | { ok: false; message: string };
+export type PlaybackSource =
+  | { status: 'ready'; url: string; filename: string; location: string }
+  | { status: 'offline'; volumeLabel: string };
+export type Bookmark = {
+  id: string;
+  videoId: string;
+  timeSeconds: number;
+  label: string | null;
+  createdAt: string;
+};
+export type Playlist = { id: string; name: string; createdAt: string; updatedAt: string };
+export type PlaylistEntry = {
+  id: string;
+  playlistId: string;
+  position: number;
+  videoId: string;
+  loopA: number | null;
+  loopB: number | null;
+  speed: number | null;
+  title: string;
+  available: number;
+};
 
 const THUMBNAIL_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$/i;
 
@@ -285,4 +321,18 @@ export type DanceLibraryApi = {
   scanLibrary: (libraryId: string) => Promise<ScanSummary>;
   scanAll: () => Promise<ScanSummary>;
   onScanProgress: (listener: (progress: ScanProgress) => void) => () => void;
+  getPlaybackSource: (videoId: string) => Promise<PlaybackSource>;
+  listBookmarks: (videoId: string) => Promise<Bookmark[]>;
+  addBookmark: (videoId: string, timeSeconds: number, label: string | null) => Promise<Bookmark>;
+  updateBookmark: (id: string, timeSeconds: number, label: string | null) => Promise<Bookmark>;
+  deleteBookmark: (id: string) => Promise<void>;
+  listPlaylists: () => Promise<Playlist[]>;
+  createPlaylist: (name: string) => Promise<Playlist>;
+  renamePlaylist: (id: string, name: string) => Promise<void>;
+  deletePlaylist: (id: string) => Promise<void>;
+  listPlaylistEntries: (id: string) => Promise<PlaylistEntry[]>;
+  addPlaylistEntries: (id: string, videoIds: string[]) => Promise<void>;
+  removePlaylistEntry: (id: string) => Promise<void>;
+  movePlaylistEntry: (id: string, delta: number) => Promise<void>;
+  setPlaylistEntryLoop: (id: string, a: number | null, b: number | null) => Promise<void>;
 };

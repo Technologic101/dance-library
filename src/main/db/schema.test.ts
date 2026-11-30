@@ -46,7 +46,11 @@ describe('catalog schema', () => {
     db.prepare(
       `INSERT INTO styles(id,name,builtin,created_at) VALUES('user-zouk','Brazilian Zouk',0,'t')`,
     ).run();
-    expect(migrate(db)).toEqual(['006_catalog_editing', '007_catalog_editing_fixes']);
+    expect(migrate(db)).toEqual([
+      '006_catalog_editing',
+      '007_catalog_editing_fixes',
+      '008_practice_player',
+    ]);
     for (const name of [
       'Kizomba Fusion',
       'Salsa On1',
@@ -68,6 +72,7 @@ describe('catalog schema', () => {
       '005_search',
       '006_catalog_editing',
       '007_catalog_editing_fixes',
+      '008_practice_player',
     ]);
     expect(migrate(db)).toEqual([]);
 
@@ -87,8 +92,11 @@ describe('catalog schema', () => {
       .all() as { name: string }[];
     expect(tables.map((table) => table.name)).toEqual([
       'app_meta',
+      'bookmarks',
       'instructors',
       'libraries',
+      'playlist_entries',
+      'playlists',
       'schema_migrations',
       'styles',
       'tags',
@@ -153,6 +161,7 @@ describe('catalog schema', () => {
       '005_search',
       '006_catalog_editing',
       '007_catalog_editing_fixes',
+      '008_practice_player',
     ]);
     const video = db.prepare(`SELECT title, notes, favorite, excluded FROM videos`).get() as {
       title: string;
@@ -236,7 +245,12 @@ describe('catalog schema', () => {
     db.prepare(`INSERT INTO tags (id, name, created_at) VALUES ('tag-wave', 'wave', 't')`).run();
     db.prepare(`INSERT INTO video_tags (video_id, tag_id) VALUES ('vid', 'tag-wave')`).run();
 
-    expect(migrate(db)).toEqual(['005_search', '006_catalog_editing', '007_catalog_editing_fixes']);
+    expect(migrate(db)).toEqual([
+      '005_search',
+      '006_catalog_editing',
+      '007_catalog_editing_fixes',
+      '008_practice_player',
+    ]);
     const repo = createRepository(db);
     expect(repo.listVideoSummaries({ text: 'kizomba' }).map((item) => item.id)).toEqual(['vid']);
     expect(repo.listVideoSummaries({ text: 'copy' }).map((item) => item.id)).toEqual(['vid']);
