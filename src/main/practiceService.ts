@@ -63,8 +63,14 @@ export function createPracticeService(db: Database.Database) {
       }
       const row = rows[0];
       const libraryReachable = row
-        ? await fs.promises.readdir(row.libraryPath).then(
-            (entries) => entries.length > 0,
+        ? await fs.promises.opendir(row.libraryPath).then(
+            async (directory) => {
+              try {
+                return (await directory.read()) !== null;
+              } finally {
+                await directory.close().catch(() => undefined);
+              }
+            },
             () => false,
           )
         : true;

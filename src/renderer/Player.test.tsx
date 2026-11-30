@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DanceLibraryApi, PlaybackSource, PlaylistEntry } from '../shared/api';
@@ -281,6 +281,41 @@ describe('practice player interactions', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it('returns focus on Cancel and clears editing when the bookmark is filtered out', async () => {
+    const mockApi = api();
+    const onClose = vi.fn();
+    vi.mocked(mockApi.listBookmarks).mockResolvedValue([
+      { id: 'b', videoId: 'video-1', timeSeconds: 9, label: 'Turn', createdAt: 'x' },
+    ]);
+    await renderPlayer(mockApi, { onClose });
+    const edit = await screen.findByRole('button', { name: 'Edit Turn' });
+    fireEvent.click(edit);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(document.activeElement).toBe(edit));
+    fireEvent.click(edit);
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Filter bookmarks' }), {
+      target: { value: 'missing' },
+    });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('clears editing when the edited bookmark is deleted', async () => {
+    const mockApi = api();
+    const onClose = vi.fn();
+    vi.mocked(mockApi.listBookmarks)
+      .mockResolvedValueOnce([
+        { id: 'b', videoId: 'video-1', timeSeconds: 9, label: 'Turn', createdAt: 'x' },
+      ])
+      .mockResolvedValueOnce([]);
+    await renderPlayer(mockApi, { onClose });
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Turn' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Turn' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete Turn' })).toBeNull());
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('applies playlist segments and navigates with ended, N, and P', async () => {
     const entries: PlaylistEntry[] = [
       {
@@ -494,9 +529,15 @@ describe('practice player interactions', () => {
       <Player api={mockApi} video={video} onClose={vi.fn()} playlist={{ ...props, index: 1 }} />,
     );
     expect(screen.getByText(/A 3.00s.*B 4.00s/)).toBeInTheDocument();
-    finish();
-    await pending;
-    await waitFor(() => expect(props.onEntryUpdate).not.toHaveBeenCalled());
+    await act(async () => finish());
+    await waitFor(() =>
+      expect(props.onEntryUpdate).toHaveBeenCalledWith({
+        ...entries[0]!,
+        loopA: null,
+        loopB: null,
+        speed: null,
+      }),
+    );
     expect(screen.getByText(/A 3.00s.*B 4.00s/)).toBeInTheDocument();
   });
 
@@ -512,6 +553,30 @@ describe('practice player interactions', () => {
     expect(await screen.findByText('decoder unavailable')).toBeInTheDocument();
     fireEvent.playing(media);
     expect(screen.queryByText('decoder unavailable')).not.toBeInTheDocument();
+  });
+
+  it('keeps a zero-width format error when playback starts', async () => {
+    const media = await renderPlayer();
+    Object.defineProperty(media, 'videoWidth', { configurable: true, value: 0 });
+    fireEvent.loadedMetadata(media);
+    expect(await screen.findByText(/Can't display this video's format/)).toBeInTheDocument();
+    fireEvent.playing(media);
+    expect(screen.getByText(/Can't display this video's format/)).toBeInTheDocument();
+  });
+
+  it('lets the media error own the message when play rejects as unsupported', async () => {
+    const mockApi = api();
+    const media = await renderPlayer(mockApi);
+    Object.defineProperty(media, 'error', { configurable: true, value: { code: 4 } });
+    fireEvent.error(media);
+    const message = await screen.findByText(/Can't play this format.*basic\.mp4/);
+    vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(
+      new DOMException('The element has no supported sources', 'NotSupportedError'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Play / pause' }));
+    await waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalled());
+    expect(message).toBeInTheDocument();
+    expect(screen.queryByText('The element has no supported sources')).not.toBeInTheDocument();
   });
 
   it('shows offline volume and unsupported-format messages', async () => {

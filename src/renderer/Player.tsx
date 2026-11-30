@@ -41,7 +41,9 @@ export function Player({
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]),
     [label, setLabel] = useState(''),
     [bookmarkFilter, setBookmarkFilter] = useState('');
-  const [playError, setPlayError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null),
+    [playError, setPlayError] = useState<string | null>(null),
+    [formatError, setFormatError] = useState<string | null>(null);
   const [duration, setDuration] = useState(0),
     [currentTime, setCurrentTime] = useState(0),
     [volume, setVolume] = useState(1),
@@ -56,7 +58,9 @@ export function Player({
     let active = true;
     setSource(null);
     setBookmarks([]);
+    setError(null);
     setPlayError(null);
+    setFormatError(null);
     setDuration(0);
     setCurrentTime(0);
     setEditingBookmark(null);
@@ -69,7 +73,7 @@ export function Player({
       })
       .catch(
         (error: unknown) =>
-          active && setPlayError(error instanceof Error ? error.message : String(error)),
+          active && setError(error instanceof Error ? error.message : String(error)),
       );
     return () => {
       active = false;
@@ -192,28 +196,28 @@ export function Player({
       setStatus(`Bookmark added${mark.label ? `: ${mark.label}` : ''}`);
     } catch (error) {
       if (currentVideoId.current === id)
-        setPlayError(error instanceof Error ? error.message : String(error));
+        setError(error instanceof Error ? error.message : String(error));
     }
   }, [api, label, video.id]);
   const report = useCallback(
     (error: unknown) => {
       if (currentVideoId.current === video.id)
-        setPlayError(error instanceof Error ? error.message : String(error));
+        setError(error instanceof Error ? error.message : String(error));
     },
     [video.id],
   );
-  const play = useCallback(
-    async (element: HTMLVideoElement) => {
-      const playbackKey = currentPlaybackKey.current;
-      try {
-        await element.play();
-      } catch (error) {
-        if (error instanceof DOMException && error.name === 'AbortError') return;
-        if (currentPlaybackKey.current === playbackKey) report(error);
-      }
-    },
-    [report],
-  );
+  const play = useCallback(async (element: HTMLVideoElement) => {
+    const playbackKey = currentPlaybackKey.current;
+    try {
+      await element.play();
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (error instanceof DOMException && error.name === 'NotSupportedError') return;
+      if (element.error) return;
+      if (currentPlaybackKey.current === playbackKey)
+        setPlayError(error instanceof Error ? error.message : String(error));
+    }
+  }, []);
   useEffect(() => {
     function key(e: KeyboardEvent) {
       const k = e.key.toLowerCase();
@@ -313,16 +317,22 @@ export function Player({
   const filtered = bookmarks.filter(
     (x) => !bookmarkFilter || x.label?.toLowerCase().includes(bookmarkFilter.toLowerCase()),
   );
+  useEffect(() => {
+    if (editingBookmark && !filtered.some((mark) => mark.id === editingBookmark))
+      setEditingBookmark(null);
+  }, [editingBookmark, filtered]);
   const retry = async () => {
     const id = video.id;
+    setError(null);
     setPlayError(null);
+    setFormatError(null);
     setSource(null);
     try {
       const next = await api.getPlaybackSource(id);
       if (currentVideoId.current === id) setSource(next);
     } catch (error) {
       if (currentVideoId.current === id)
-        setPlayError(error instanceof Error ? error.message : String(error));
+        setError(error instanceof Error ? error.message : String(error));
     }
   };
   const syncTimeline = (v: HTMLVideoElement) => {
@@ -388,7 +398,7 @@ export function Player({
               event.currentTarget.muted = muted;
               syncTimeline(event.currentTarget);
               if (event.currentTarget.videoWidth === 0)
-                setPlayError(`Can't display this video's format. ${source.filename}`);
+                setFormatError(`Can't display this video's format. ${source.filename}`);
               if (a != null) event.currentTarget.currentTime = a;
               if (playlist) void play(event.currentTarget);
             }}
@@ -411,7 +421,7 @@ export function Player({
                 setSource(refreshed);
                 return;
               }
-              setPlayError(
+              setFormatError(
                 code === 3 || code === 4
                   ? `Can't play this format in the app (e.g. some HEVC/AVI files). ${source.filename} · ${source.location}`
                   : `Playback stopped. Check that the video's drive is connected. ${source.filename}`,
@@ -461,7 +471,9 @@ export function Player({
           </div>
         </>
       ) : null}
+      {formatError ? <p role="alert">{formatError}</p> : null}
       {playError ? <p role="alert">{playError}</p> : null}
+      {error ? <p role="alert">{error}</p> : null}
       <div className="player-controls">
         <button
           onClick={() => {
@@ -566,9 +578,8 @@ export function Player({
                 void api
                   .setPlaylistEntryLoop(entry.id, null, null, null)
                   .then(() => {
-                    if (currentEntryId.current !== entry.id) return;
                     playlist.onEntryUpdate?.({ ...entry, loopA: null, loopB: null, speed: null });
-                    clearLoop();
+                    if (currentEntryId.current === entry.id) clearLoop();
                   })
                   .catch(report)
               }
@@ -628,7 +639,13 @@ export function Player({
                     />
                   </label>
                   <button type="submit">Save</button>
-                  <button type="button" onClick={() => setEditingBookmark(null)}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingBookmark(null);
+                      queueMicrotask(() => editButtons.current.get(mark.id)?.focus());
+                    }}
+                  >
                     Cancel
                   </button>
                 </form>
@@ -654,7 +671,10 @@ export function Player({
                       .deleteBookmark(mark.id)
                       .then(() => api.listBookmarks(id))
                       .then((marks) => {
-                        if (currentVideoId.current === id) setBookmarks(marks);
+                        if (currentVideoId.current === id) {
+                          setBookmarks(marks);
+                          if (editingBookmark === mark.id) setEditingBookmark(null);
+                        }
                       })
                       .catch(report);
                   })()

@@ -39,10 +39,11 @@ export function Playlists({
               })
               .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
           })()
-        : Promise.resolve().then(() => {
+        : (() => {
             request.current += 1;
             setEntries([]);
-          }),
+            return Promise.resolve();
+          })(),
     [active, api],
   );
   useEffect(() => {

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { migrate } from './db/migrate';
 import { createPracticeService } from './practiceService';
 import { createRepository } from './indexer/repository';
@@ -10,6 +10,7 @@ import type { PlaylistEntry } from '../shared/api';
 const dirs: string[] = [],
   dbs: Database.Database[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   dbs.splice(0).forEach((x) => x.close());
   dirs.splice(0).forEach((x) => fs.rmSync(x, { recursive: true, force: true }));
 });
@@ -75,6 +76,19 @@ describe('practice service', () => {
     s.movePlaylistEntry((rows[1] as { id?: string }).id!, -1);
     rows = s.listPlaylistEntries(p.id) as { videoId: string }[];
     expect(rows.map((x) => x.videoId)).toEqual(['drop', 'keep']);
+  });
+  it('treats an empty library root as a disconnected drive', async () => {
+    const { db, dir, file, s } = setup();
+    const openDirectory = vi.spyOn(fs.promises, 'opendir');
+    fs.unlinkSync(file);
+    db.prepare("UPDATE libraries SET availability='online'").run();
+    expect(fs.readdirSync(dir)).toEqual([]);
+    expect(await s.getPlaybackSource('keep')).toEqual({
+      status: 'offline',
+      label: 'USB',
+      labelKind: 'drive',
+    });
+    expect(openDirectory).toHaveBeenCalledWith(dir);
   });
   it('retargets practice data through a merge', () => {
     const { db, s } = setup();

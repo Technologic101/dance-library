@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DanceLibraryApi, PlaylistEntry } from '../shared/api';
 import { Playlists } from './Playlists';
@@ -22,20 +22,22 @@ describe('practice playlists', () => {
     fireEvent.change(select, { target: { value: 'playlist-1' } });
     await waitFor(() => expect(api.listPlaylistEntries).toHaveBeenCalledWith('playlist-1'));
     fireEvent.change(select, { target: { value: '' } });
-    resolveEntries([
-      {
-        id: 'entry-1',
-        playlistId: 'playlist-1',
-        position: 0,
-        videoId: 'video-1',
-        loopA: null,
-        loopB: null,
-        speed: null,
-        title: 'Stale lesson',
-        available: 1,
-      },
-    ]);
-    await pending;
+    await act(async () => {
+      resolveEntries([
+        {
+          id: 'entry-1',
+          playlistId: 'playlist-1',
+          position: 0,
+          videoId: 'video-1',
+          loopA: null,
+          loopB: null,
+          speed: null,
+          title: 'Stale lesson',
+          available: 1,
+        },
+      ]);
+      await pending;
+    });
     expect(screen.queryByRole('button', { name: 'Stale lesson' })).not.toBeInTheDocument();
   });
 });
