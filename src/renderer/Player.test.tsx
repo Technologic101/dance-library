@@ -134,21 +134,24 @@ describe('practice player interactions', () => {
         value: vi.fn((id: number) => callbacks.delete(id)),
       },
     });
-    const media = await renderPlayer();
-    media.currentTime = 5;
-    fireEvent.click(screen.getByRole('button', { name: 'Set A' }));
-    media.currentTime = 8;
-    fireEvent.click(screen.getByRole('button', { name: 'Set B' }));
-    for (let index = 0; index < 20; index += 1) fireEvent.timeUpdate(media);
-    expect(callbacks).toHaveLength(1);
-    const oldFrames = [...callbacks.values()];
-    fireEvent.click(screen.getByRole('button', { name: 'Clear loop' }));
-    media.currentTime = 9;
-    oldFrames.forEach((callback) => callback());
-    expect(media.currentTime).toBe(9);
-    cleanup();
-    delete (HTMLVideoElement.prototype as Partial<HTMLVideoElement>).requestVideoFrameCallback;
-    delete (HTMLVideoElement.prototype as Partial<HTMLVideoElement>).cancelVideoFrameCallback;
+    try {
+      const media = await renderPlayer();
+      media.currentTime = 5;
+      fireEvent.click(screen.getByRole('button', { name: 'Set A' }));
+      media.currentTime = 8;
+      fireEvent.click(screen.getByRole('button', { name: 'Set B' }));
+      for (let index = 0; index < 20; index += 1) fireEvent.timeUpdate(media);
+      expect(callbacks).toHaveLength(1);
+      const oldFrames = [...callbacks.values()];
+      fireEvent.click(screen.getByRole('button', { name: 'Clear loop' }));
+      media.currentTime = 9;
+      oldFrames.forEach((callback) => callback());
+      expect(media.currentTime).toBe(9);
+    } finally {
+      cleanup();
+      delete (HTMLVideoElement.prototype as Partial<HTMLVideoElement>).requestVideoFrameCallback;
+      delete (HTMLVideoElement.prototype as Partial<HTMLVideoElement>).cancelVideoFrameCallback;
+    }
   });
 
   it('controls the full timeline and displays loop markers', async () => {
@@ -214,10 +217,11 @@ describe('practice player interactions', () => {
     fireEvent.keyDown(seek, { key: 'm' });
     expect(screen.getByRole('button', { name: 'Mirror' })).toHaveAttribute('aria-pressed', 'true');
     const speed = screen.getByRole('combobox', { name: /Speed/ });
+    speed.focus();
+    fireEvent.keyDown(speed, { key: ' ' });
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
     fireEvent.change(speed, { target: { value: '0.5' } });
-    expect(document.activeElement).toBe(screen.getByRole('dialog'));
-    fireEvent.keyDown(window, { key: ' ' });
-    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+    expect(document.activeElement).toBe(speed);
     const labelInput = screen.getByLabelText('Label');
     fireEvent.keyDown(labelInput, { key: 'a' });
     expect(screen.queryByText(/A 0.00s/)).not.toBeInTheDocument();
@@ -244,13 +248,37 @@ describe('practice player interactions', () => {
       .mockResolvedValueOnce([
         { id: 'b', videoId: 'video-1', timeSeconds: 9, label: 'Turn', createdAt: 'x' },
       ])
-      .mockResolvedValue([]);
+      .mockResolvedValue([
+        { id: 'b', videoId: 'video-1', timeSeconds: 9, label: 'Spin', createdAt: 'x' },
+      ]);
     await renderPlayer(mockApi);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit Turn' }));
     const input = screen.getByRole('textbox', { name: 'Edit bookmark label' });
     fireEvent.change(input, { target: { value: 'Spin' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mockApi.updateBookmark).toHaveBeenCalledWith('b', 9, 'Spin'));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit Spin' })),
+    );
+  });
+
+  it('cancels bookmark editing before Escape closes the player', async () => {
+    const mockApi = api();
+    const onClose = vi.fn();
+    vi.mocked(mockApi.listBookmarks).mockResolvedValue([
+      { id: 'b', videoId: 'video-1', timeSeconds: 9, label: 'Turn', createdAt: 'x' },
+    ]);
+    await renderPlayer(mockApi, { onClose });
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Turn' }));
+    const input = screen.getByRole('textbox', { name: 'Edit bookmark label' });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByRole('textbox', { name: 'Edit bookmark label' })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit Turn' })),
+    );
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it('applies playlist segments and navigates with ended, N, and P', async () => {
@@ -346,6 +374,144 @@ describe('practice player interactions', () => {
     expect(media.currentTime).toBe(3);
     expect(media.playbackRate).toBe(0.5);
     expect(media.preservesPitch).toBe(false);
+  });
+
+  it('preserves volume and mute across entries and Retry remounts', async () => {
+    const mockApi = api();
+    vi.mocked(mockApi.getPlaybackSource)
+      .mockResolvedValueOnce({
+        status: 'ready',
+        url: 'dl-media://location/location-1',
+        filename: 'basic.mp4',
+        location: '/Dance/basic.mp4',
+        frameRate: 25,
+      })
+      .mockResolvedValueOnce({ status: 'offline', label: 'USB', labelKind: 'drive' })
+      .mockResolvedValueOnce({
+        status: 'ready',
+        url: 'dl-media://location/location-1',
+        filename: 'basic.mp4',
+        location: '/Dance/basic.mp4',
+        frameRate: 25,
+      });
+    const entries: PlaylistEntry[] = [
+      {
+        id: 'e1',
+        playlistId: 'p',
+        position: 0,
+        videoId: 'video-1',
+        loopA: null,
+        loopB: null,
+        speed: null,
+        title: 'One',
+        available: 1,
+      },
+      {
+        id: 'e2',
+        playlistId: 'p',
+        position: 1,
+        videoId: 'video-1',
+        loopA: null,
+        loopB: null,
+        speed: null,
+        title: 'Two',
+        available: 1,
+      },
+    ];
+    const props = { entries, onChange: vi.fn() };
+    const view = render(
+      <Player api={mockApi} video={video} onClose={vi.fn()} playlist={{ ...props, index: 0 }} />,
+    );
+    let media = await waitFor(() => {
+      const element = view.container.querySelector('video');
+      if (!element) throw new Error('video not loaded');
+      return element;
+    });
+    fireEvent.change(screen.getByRole('slider', { name: 'Volume' }), { target: { value: '0.35' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+    expect(media.volume).toBe(0.35);
+    expect(media.muted).toBe(true);
+    view.rerender(
+      <Player api={mockApi} video={video} onClose={vi.fn()} playlist={{ ...props, index: 1 }} />,
+    );
+    media = await waitFor(() => {
+      const element = view.container.querySelector('video');
+      if (!element) throw new Error('video not loaded');
+      return element;
+    });
+    fireEvent.loadedMetadata(media);
+    expect(media.volume).toBe(0.35);
+    expect(media.muted).toBe(true);
+    fireEvent.error(media);
+    await screen.findByText(/drive for “USB” isn't connected/);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    media = await waitFor(() => {
+      const element = view.container.querySelector('video');
+      if (!element) throw new Error('video not loaded');
+      return element;
+    });
+    fireEvent.loadedMetadata(media);
+    expect(media.volume).toBe(0.35);
+    expect(media.muted).toBe(true);
+  });
+
+  it('does not clear the next entry when an earlier clear request finishes late', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => (finish = resolve));
+    const mockApi = api();
+    vi.mocked(mockApi.setPlaylistEntryLoop).mockReturnValueOnce(pending);
+    const entries: PlaylistEntry[] = [
+      {
+        id: 'e1',
+        playlistId: 'p',
+        position: 0,
+        videoId: 'video-1',
+        loopA: 1,
+        loopB: 2,
+        speed: 1,
+        title: 'One',
+        available: 1,
+      },
+      {
+        id: 'e2',
+        playlistId: 'p',
+        position: 1,
+        videoId: 'video-1',
+        loopA: 3,
+        loopB: 4,
+        speed: 1,
+        title: 'Two',
+        available: 1,
+      },
+    ];
+    const props = { entries, onChange: vi.fn(), onEntryUpdate: vi.fn() };
+    const view = render(
+      <Player api={mockApi} video={video} onClose={vi.fn()} playlist={{ ...props, index: 0 }} />,
+    );
+    await screen.findByRole('button', { name: 'Clear entry loop' });
+    fireEvent.click(screen.getByRole('button', { name: 'Clear entry loop' }));
+    view.rerender(
+      <Player api={mockApi} video={video} onClose={vi.fn()} playlist={{ ...props, index: 1 }} />,
+    );
+    expect(screen.getByText(/A 3.00s.*B 4.00s/)).toBeInTheDocument();
+    finish();
+    await pending;
+    await waitFor(() => expect(props.onEntryUpdate).not.toHaveBeenCalled());
+    expect(screen.getByText(/A 3.00s.*B 4.00s/)).toBeInTheDocument();
+  });
+
+  it('ignores interrupted play requests, reports real failures, and clears them on playing', async () => {
+    const playMock = vi.mocked(HTMLMediaElement.prototype.play);
+    playMock.mockRejectedValueOnce(new DOMException('interrupted', 'AbortError'));
+    const media = await renderPlayer();
+    fireEvent.click(screen.getByRole('button', { name: 'Play / pause' }));
+    await waitFor(() => expect(playMock).toHaveBeenCalled());
+    expect(screen.queryByText('interrupted')).not.toBeInTheDocument();
+    playMock.mockRejectedValueOnce(new Error('decoder unavailable'));
+    fireEvent.click(screen.getByRole('button', { name: 'Play / pause' }));
+    expect(await screen.findByText('decoder unavailable')).toBeInTheDocument();
+    fireEvent.playing(media);
+    expect(screen.queryByText('decoder unavailable')).not.toBeInTheDocument();
   });
 
   it('shows offline volume and unsupported-format messages', async () => {

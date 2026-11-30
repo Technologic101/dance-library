@@ -367,6 +367,38 @@ describe('App', () => {
     await waitFor(() => expect(document.activeElement).toBe(first));
   });
 
+  it('restores focus to a playlist opener even when another library video is selected', async () => {
+    const entry: PlaylistEntry = {
+      id: 'entry-1',
+      playlistId: 'playlist-1',
+      position: 0,
+      videoId: 'vid-1',
+      loopA: null,
+      loopB: null,
+      speed: null,
+      title: 'Playlist lesson',
+      available: 1,
+    };
+    api({
+      listPlaylists: async () => [
+        { id: 'playlist-1', name: 'Practice', createdAt: 'x', updatedAt: 'x' },
+      ],
+      listPlaylistEntries: async () => [entry],
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select gone.mp4' }));
+    fireEvent.change(await screen.findByRole('combobox', { name: /Playlist/ }), {
+      target: { value: 'playlist-1' },
+    });
+    const opener = await screen.findByRole('button', { name: 'Playlist lesson' });
+    opener.focus();
+    fireEvent.click(opener);
+    expect(await screen.findByRole('dialog', { name: 'Practice Playlist lesson' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
   it('shows the catalog and technical metadata', async () => {
     const notify = api();
     render(<App />);

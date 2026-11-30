@@ -29,7 +29,7 @@ export function createPracticeService(db: Database.Database) {
       const rows = db
         .prepare(
           `SELECT loc.id,loc.path,loc.filename,loc.presence,lib.label AS libraryLabel,
-             lib.availability AS libraryAvailability,
+             lib.path AS libraryPath,lib.availability AS libraryAvailability,
              v.frame_rate AS frameRate
            FROM video_locations loc JOIN libraries lib ON lib.id=loc.library_id
            JOIN videos v ON v.id=loc.video_id WHERE loc.video_id=? AND v.excluded=0
@@ -41,6 +41,7 @@ export function createPracticeService(db: Database.Database) {
         filename: string;
         presence: string;
         libraryLabel: string;
+        libraryPath: string;
         libraryAvailability: string;
         frameRate: number | null;
       }[];
@@ -61,7 +62,13 @@ export function createPracticeService(db: Database.Database) {
           };
       }
       const row = rows[0];
-      if (row?.libraryAvailability === 'offline')
+      const libraryReachable = row
+        ? await fs.promises.readdir(row.libraryPath).then(
+            (entries) => entries.length > 0,
+            () => false,
+          )
+        : true;
+      if (row && (row.libraryAvailability === 'offline' || !libraryReachable))
         return { status: 'offline', label: row.libraryLabel, labelKind: 'drive' };
       return {
         status: 'offline',

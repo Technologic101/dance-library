@@ -30,7 +30,7 @@ function setup() {
   db.prepare(
     `INSERT INTO video_locations(id,video_id,library_id,path,path_key,filename,created_at,updated_at) VALUES('loc','keep','lib',?,?,'x.mp4','t','t')`,
   ).run(file, file);
-  return { db, file, s: createPracticeService(db) };
+  return { db, dir, file, s: createPracticeService(db) };
 }
 describe('practice service', () => {
   it('CRUDs ordered bookmarks and updates FTS', () => {
@@ -45,14 +45,22 @@ describe('practice service', () => {
     expect(s.listBookmarks('keep')).toHaveLength(1);
   });
   it('falls back to offline and manages playlist order', async () => {
-    const { db, file, s } = setup();
+    const { db, dir, file, s } = setup();
     expect(await s.getPlaybackSource('keep')).toMatchObject({ status: 'ready' });
     fs.unlinkSync(file);
+    fs.writeFileSync(path.join(dir, 'other.txt'), 'still mounted');
     db.prepare("UPDATE video_locations SET volume_id='uuid:9F3C-DEAD-BEEF'").run();
     expect(await s.getPlaybackSource('keep')).toEqual({
       status: 'offline',
       label: 'USB',
       labelKind: 'library',
+    });
+    fs.rmSync(dir, { recursive: true, force: true });
+    db.prepare("UPDATE libraries SET availability='online'").run();
+    expect(await s.getPlaybackSource('keep')).toEqual({
+      status: 'offline',
+      label: 'USB',
+      labelKind: 'drive',
     });
     db.prepare("UPDATE libraries SET availability='offline'").run();
     expect(await s.getPlaybackSource('keep')).toEqual({

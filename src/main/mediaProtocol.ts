@@ -46,6 +46,7 @@ type LocationRow = { path: string; filename: string };
 export type MediaDeps = {
   lookup: (id: string) => LocationRow | undefined;
   realpath: typeof fs.promises.realpath;
+  stat: (path: string) => Promise<{ isFile(): boolean }>;
   open: typeof fs.promises.open;
   createReadStream: (
     handle: FileHandle,
@@ -68,6 +69,7 @@ export function createMediaRequestHandler(
         .get(id) as LocationRow | undefined;
     },
     realpath: fs.promises.realpath,
+    stat: fs.promises.stat,
     open: fs.promises.open,
     createReadStream: (handle, options) => handle.createReadStream(options),
     ...overrides,
@@ -101,6 +103,9 @@ export function createMediaRequestHandler(
     try {
       if (request.signal.aborted) return safeResponse(499);
       const real = await deps.realpath(row.path);
+      if (request.signal.aborted) return safeResponse(499);
+      const pathInfo = await deps.stat(real);
+      if (!pathInfo.isFile()) return safeResponse(404);
       if (request.signal.aborted) return safeResponse(499);
       handle = await deps.open(real, 'r');
       const info = await handle.stat();

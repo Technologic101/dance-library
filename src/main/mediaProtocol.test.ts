@@ -129,11 +129,17 @@ describe('media protocol', () => {
   it('opens read-only and closes the descriptor when aborted', async () => {
     const { db } = setup();
     const opened: string[] = [];
+    let handleClose: ReturnType<typeof vi.spyOn> | undefined;
     let close!: () => void;
     const closed = new Promise<void>((resolve) => (close = resolve));
     const handler = createMediaRequestHandler(db, {
+      async open(file, flags) {
+        opened.push(String(flags));
+        const handle = await fs.promises.open(file, flags);
+        handleClose = vi.spyOn(handle, 'close');
+        return handle;
+      },
       createReadStream(handle, options) {
-        opened.push('r');
         const stream = handle.createReadStream(options);
         stream.once('close', close);
         return stream;
@@ -147,6 +153,39 @@ describe('media protocol', () => {
     await closed;
     expect(response.status).toBe(200);
     expect(opened).toEqual(['r']);
+    expect(handleClose).toHaveBeenCalledOnce();
+  });
+  it.each([
+    ['HEAD', undefined, 200],
+    ['GET', 'bytes=99-100', 416],
+  ])('closes the descriptor for %s %s responses', async (method, range, status) => {
+    const { db } = setup();
+    const closes: Array<ReturnType<typeof vi.fn>> = [];
+    const handler = createMediaRequestHandler(db, {
+      async open(file, flags) {
+        const handle = await fs.promises.open(file, flags);
+        closes.push(vi.spyOn(handle, 'close'));
+        return handle;
+      },
+    });
+    const response = await handler(
+      new Request('dl-media://location/loc', {
+        method,
+        headers: range ? { range } : undefined,
+      }),
+    );
+    expect(response.status).toBe(status);
+    expect(closes[0]).toHaveBeenCalledOnce();
+  });
+  it('checks the path type before opening it', async () => {
+    const { db } = setup();
+    const open = vi.fn(fs.promises.open);
+    const handler = createMediaRequestHandler(db, {
+      stat: async () => ({ isFile: () => false }),
+      open,
+    });
+    expect((await handler(new Request('dl-media://location/loc'))).status).toBe(404);
+    expect(open).not.toHaveBeenCalled();
   });
   it('closes the descriptor when the response body is cancelled', async () => {
     const { db } = setup();
@@ -182,15 +221,24 @@ describe('media protocol', () => {
   it('serves an empty file and rejects a range on it', async () => {
     const { db, file } = setup();
     fs.truncateSync(file, 0);
-    const handler = createMediaRequestHandler(db);
+    const closes: Array<ReturnType<typeof vi.fn>> = [];
+    const handler = createMediaRequestHandler(db, {
+      async open(openedFile, flags) {
+        const handle = await fs.promises.open(openedFile, flags);
+        closes.push(vi.spyOn(handle, 'close'));
+        return handle;
+      },
+    });
     const full = await handler(new Request('dl-media://location/loc'));
     expect(full.status).toBe(200);
     expect(full.headers.get('content-length')).toBe('0');
     expect(await full.text()).toBe('');
+    expect(closes[0]).toHaveBeenCalledOnce();
     expect(
       (await handler(new Request('dl-media://location/loc', { headers: { range: 'bytes=0-0' } })))
         .status,
     ).toBe(416);
+    expect(closes[1]).toHaveBeenCalledOnce();
   });
   it('rejects removed and missing locations', async () => {
     const { db, file, handler } = setup();
