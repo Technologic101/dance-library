@@ -567,12 +567,20 @@ describe('catalog search', () => {
     const db = open();
     addLibrary(db, 'lib', 'dance');
     addVideo(db, { id: 'vid', title: 'Kizomba class', libraryId: 'lib', filename: 'kizomba.mp4' });
+    db.prepare(
+      `INSERT INTO bookmarks(id,video_id,time_seconds,label,created_at) VALUES('mark','vid',3,'Crescent turn','t')`,
+    ).run();
     db.prepare(`DELETE FROM videos_fts`).run();
     expect(createRepository(db).listVideoSummaries({ text: 'kizomba' })).toEqual([]);
     repairSearchIndex(db);
     expect(
       createRepository(db)
         .listVideoSummaries({ text: 'kizomba' })
+        .map((item) => item.id),
+    ).toEqual(['vid']);
+    expect(
+      createRepository(db)
+        .listVideoSummaries({ text: 'crescent' })
         .map((item) => item.id),
     ).toEqual(['vid']);
   });
@@ -586,7 +594,7 @@ describe('catalog search', () => {
          ORDER BY name`,
       )
       .all() as { name: string; sql: string }[];
-    expect(triggers).toHaveLength(14);
+    expect(triggers).toHaveLength(17);
     for (const trigger of triggers) {
       for (const statement of trigger.sql.matchAll(
         /(?:UPDATE|DELETE FROM) videos_fts[\s\S]*?;/gi,

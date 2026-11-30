@@ -52,6 +52,8 @@ export type VideoRecord = {
   width: number | null;
   height: number | null;
   videoCodec: string | null;
+  frameRate: number | null;
+  frameRateProbed: number;
   container: string | null;
   capturedAt: string | null;
   capturedAtSource: CaptureDateSource | null;
@@ -73,6 +75,7 @@ export type VideoWrite = {
   width: number | null;
   height: number | null;
   videoCodec: string | null;
+  frameRate: number | null;
   container: string | null;
   capturedAt: string | null;
   capturedAtSource: CaptureDateSource | null;
@@ -118,7 +121,7 @@ const VIDEO_SELECT = `
   SELECT
     id, content_hash AS contentHash, content_hash_kind AS contentHashKind, full_hash AS fullHash,
     size_bytes AS sizeBytes, duration_ms AS durationMs, width, height,
-    video_codec AS videoCodec, container, captured_at AS capturedAt,
+    video_codec AS videoCodec, frame_rate AS frameRate, frame_rate_probed AS frameRateProbed, container, captured_at AS capturedAt,
     captured_at_source AS capturedAtSource, metadata_created_at AS metadataCreatedAt,
     metadata_error AS metadataError, thumbnail_file AS thumbnailFile, excluded,
     created_at AS createdAt
@@ -150,11 +153,11 @@ export function createRepository(db: Database.Database) {
   const insertVideoStmt = db.prepare(`
     INSERT INTO videos (
       id, content_hash, content_hash_kind, full_hash, full_hash_kind, size_bytes,
-      duration_ms, width, height, video_codec, container, captured_at, captured_at_source,
+      duration_ms, width, height, video_codec, frame_rate, frame_rate_probed, container, captured_at, captured_at_source,
       metadata_created_at, metadata_error, thumbnail_file, created_at, updated_at
     ) VALUES (
       @id, @contentHash, @contentHashKind, @fullHash, @fullHashKind, @sizeBytes,
-      @durationMs, @width, @height, @videoCodec, @container, @capturedAt, @capturedAtSource,
+      @durationMs, @width, @height, @videoCodec, @frameRate, 1, @container, @capturedAt, @capturedAtSource,
       @metadataCreatedAt, @metadataError, @thumbnailFile, @now, @now
     )
   `);
@@ -169,6 +172,8 @@ export function createRepository(db: Database.Database) {
       width = @width,
       height = @height,
       video_codec = @videoCodec,
+      frame_rate = @frameRate,
+      frame_rate_probed = 1,
       container = @container,
       captured_at = @capturedAt,
       captured_at_source = @capturedAtSource,
@@ -404,6 +409,8 @@ export function createRepository(db: Database.Database) {
              AND NOT EXISTS (SELECT 1 FROM video_locations WHERE video_id = v.id)
              AND NOT EXISTS (SELECT 1 FROM video_tags WHERE video_id = v.id)
              AND NOT EXISTS (SELECT 1 FROM video_instructors WHERE video_id = v.id)
+             AND NOT EXISTS (SELECT 1 FROM bookmarks WHERE video_id = v.id)
+             AND NOT EXISTS (SELECT 1 FROM playlist_entries WHERE video_id = v.id)
              AND NOT EXISTS (
                SELECT 1 FROM video_links WHERE video_id = v.id OR other_video_id = v.id
              )`,
@@ -496,6 +503,16 @@ export function createRepository(db: Database.Database) {
             keepId,
           );
           db.prepare(`UPDATE video_locations SET video_id = ? WHERE video_id = ?`).run(
+            keepId,
+            dropId,
+          );
+          db.prepare(`UPDATE bookmarks SET video_id = ? WHERE video_id = ?`).run(keepId, dropId);
+          db.prepare(
+            `DELETE FROM bookmarks WHERE video_id=? AND EXISTS(
+            SELECT 1 FROM bookmarks kept WHERE kept.video_id=? AND kept.time_seconds=bookmarks.time_seconds
+              AND kept.label IS bookmarks.label AND kept.rowid<bookmarks.rowid)`,
+          ).run(keepId, keepId);
+          db.prepare(`UPDATE playlist_entries SET video_id = ? WHERE video_id = ?`).run(
             keepId,
             dropId,
           );
@@ -713,6 +730,7 @@ type RawVideoRow = {
   width: number | null;
   height: number | null;
   videoCodec: string | null;
+  frameRate: number | null;
   capturedAt: string | null;
   capturedAtSource: CaptureDateSource | null;
   metadataError: string | null;
@@ -745,6 +763,7 @@ function toListItem(row: RawVideoRow): VideoListItem {
     width: row.width,
     height: row.height,
     videoCodec: row.videoCodec,
+    frameRate: row.frameRate,
     capturedAt: row.capturedAt,
     capturedAtSource: row.capturedAtSource,
     presence: locations.some((location) => location.presence === 'present') ? 'present' : 'missing',

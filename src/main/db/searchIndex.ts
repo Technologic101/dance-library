@@ -29,6 +29,13 @@ export const SEARCH_BACKFILL_SQL = `
   JOIN videos v ON v.id = k.video_id;
 `;
 
+function backfillBookmarkLabels(db: Database.Database): void {
+  if (!hasTable(db, 'bookmarks')) return;
+  db.exec(`UPDATE videos_fts SET notes=TRIM(notes || ' ' || COALESCE((SELECT group_concat(label,' ')
+    FROM bookmarks WHERE video_id=(SELECT video_id FROM video_search_keys WHERE rowid=videos_fts.rowid)
+      AND label IS NOT NULL),''))`);
+}
+
 const TAGS_FOR = (videoId: string) => `
   COALESCE((
     SELECT group_concat(t.name, ' ')
@@ -197,6 +204,7 @@ export function repairSearchIndex(db: Database.Database): void {
       installSearchSchema(db);
       installCatalogSearchTriggers(db);
       db.exec(SEARCH_BACKFILL_SQL);
+      backfillBookmarkLabels(db);
       normalizeStoredCaptureDates(db);
     });
     rebuildLegacy();
@@ -212,18 +220,22 @@ export function repairSearchIndex(db: Database.Database): void {
     db.exec(`DELETE FROM videos_fts`);
     db.exec(`DELETE FROM video_search_keys`);
     db.exec(SEARCH_BACKFILL_SQL);
+    backfillBookmarkLabels(db);
   });
   rebuild();
 }
 
 /** Reinstalls Phase 3 triggers after legacy search-schema repair. */
 export function installCatalogSearchTriggers(db: Database.Database): void {
+  const bookmarkDocument = hasTable(db, 'bookmarks')
+    ? ` || ' ' || COALESCE((SELECT group_concat(label,' ') FROM bookmarks WHERE video_id=VIDEO_ID AND label IS NOT NULL), '')`
+    : '';
   const documentFor = (
     videoId: string,
   ) => `TRIM(COALESCE((SELECT notes FROM videos WHERE id=${videoId}), '') || ' ' ||
     COALESCE((SELECT event_name FROM videos WHERE id=${videoId}), '') || ' ' ||
     COALESCE((SELECT s.name FROM videos v LEFT JOIN styles s ON s.id=v.style_id WHERE v.id=${videoId}), '') || ' ' ||
-    COALESCE((SELECT group_concat(i.name,' ') FROM video_instructors vi JOIN instructors i ON i.id=vi.instructor_id WHERE vi.video_id=${videoId}), ''))`;
+    COALESCE((SELECT group_concat(i.name,' ') FROM video_instructors vi JOIN instructors i ON i.id=vi.instructor_id WHERE vi.video_id=${videoId}), '')${bookmarkDocument.replace('VIDEO_ID', videoId)})`;
   db.exec(`
     DROP TRIGGER IF EXISTS videos_fts_update;
     DROP TRIGGER IF EXISTS video_instructors_fts_insert;

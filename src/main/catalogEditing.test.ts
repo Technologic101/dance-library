@@ -164,6 +164,7 @@ describe('catalog editing', () => {
       width: 3,
       height: 4,
       videoCodec: 'h264',
+      frameRate: null,
       container: 'mp4',
       capturedAt: null,
       capturedAtSource: null,

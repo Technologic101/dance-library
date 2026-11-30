@@ -29,6 +29,23 @@ const api: DanceLibraryApi = {
     ipcRenderer.invoke(IpcChannels.unlinkLessonDemo, lessonId, demoId),
   scanLibrary: (libraryId) => ipcRenderer.invoke(IpcChannels.scanLibrary, libraryId),
   scanAll: () => ipcRenderer.invoke(IpcChannels.scanAll),
+  getPlaybackSource: (id) => ipcRenderer.invoke(IpcChannels.getPlaybackSource, id),
+  listBookmarks: (id) => ipcRenderer.invoke(IpcChannels.listBookmarks, id),
+  addBookmark: (id, time, label) => ipcRenderer.invoke(IpcChannels.addBookmark, id, time, label),
+  updateBookmark: (id, time, label) =>
+    ipcRenderer.invoke(IpcChannels.updateBookmark, id, time, label),
+  deleteBookmark: (id) => ipcRenderer.invoke(IpcChannels.deleteBookmark, id),
+  listPlaylists: () => ipcRenderer.invoke(IpcChannels.listPlaylists),
+  createPlaylist: (name) => ipcRenderer.invoke(IpcChannels.createPlaylist, name),
+  renamePlaylist: (id, name) => ipcRenderer.invoke(IpcChannels.renamePlaylist, id, name),
+  deletePlaylist: (id) => ipcRenderer.invoke(IpcChannels.deletePlaylist, id),
+  listPlaylistEntries: (id) => ipcRenderer.invoke(IpcChannels.listPlaylistEntries, id),
+  addPlaylistEntries: (id, videoIds) =>
+    ipcRenderer.invoke(IpcChannels.addPlaylistEntries, id, videoIds),
+  removePlaylistEntry: (id) => ipcRenderer.invoke(IpcChannels.removePlaylistEntry, id),
+  movePlaylistEntry: (id, delta) => ipcRenderer.invoke(IpcChannels.movePlaylistEntry, id, delta),
+  setPlaylistEntryLoop: (id, a, b, speed) =>
+    ipcRenderer.invoke(IpcChannels.setPlaylistEntryLoop, id, a, b, speed),
   onScanProgress(listener) {
     const wrapped = (_event: IpcRendererEvent, progress: ScanProgress) => listener(progress);
     ipcRenderer.on(IpcChannels.scanProgress, wrapped);

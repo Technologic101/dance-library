@@ -33,6 +33,7 @@ export type ProbeFields = {
   width: number | null;
   height: number | null;
   videoCodec: string | null;
+  frameRate?: number | null;
   metadataCreatedAt: string | null;
   error: string | null;
 };
@@ -467,6 +468,7 @@ async function indexFile(
       width: probed.width,
       height: probed.height,
       videoCodec: probed.videoCodec,
+      frameRate: probed.frameRate ?? null,
       container: extensionOf(filename),
       capturedAt: captured.capturedAt,
       capturedAtSource: captured.source,
@@ -828,6 +830,7 @@ function canSkipProbe(
   if (!video.contentHash || video.metadataError) return false;
   if (!video.fullHash && !deps.hashCoversFile(location.sizeBytes ?? stat.size)) return false;
   if (video.durationMs == null && video.videoCodec == null) return false;
+  if (!video.frameRateProbed) return false;
   if (!video.thumbnailFile || !deps.thumbnailExists(video.thumbnailFile)) return false;
   return true;
 }

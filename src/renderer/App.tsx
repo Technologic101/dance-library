@@ -6,6 +6,7 @@ import type {
   CatalogFacets,
   DanceLibraryApi,
   LibrarySummary,
+  PlaylistEntry,
   ScanProgress,
   VideoCounts,
   VideoListItem,
@@ -23,6 +24,8 @@ import {
 } from '../shared/search';
 import { FilterBar } from './FilterBar';
 import { DetailPanel } from './DetailPanel';
+import { Player } from './Player';
+import { Playlists } from './Playlists';
 
 type ViewMode = 'grid' | 'list';
 type CatalogView = 'library' | 'excluded';
@@ -65,6 +68,12 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<ViewMode>('grid');
   const [editingIds, setEditingIds] = useState<string[] | null>(null);
+  const [playing, setPlaying] = useState<Pick<VideoListItem, 'id' | 'displayTitle'> | null>(null);
+  const [playingPlaylist, setPlayingPlaylist] = useState<{
+    entries: PlaylistEntry[];
+    index: number;
+  } | null>(null);
+  const [playlistRefresh, setPlaylistRefresh] = useState(0);
   const [editorDirty, setEditorDirty] = useState(false);
   const [editNotice, setEditNotice] = useState<{
     message: string;
@@ -146,6 +155,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   useEffect(() => {
     function key(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
+      if (playing) return;
       if (
         (event.ctrlKey || event.metaKey) &&
         event.key.toLowerCase() === 'z' &&
@@ -171,6 +181,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         target.matches('input, textarea, select, [contenteditable=true]')
       )
         return;
+      if (event.repeat && ['e', 'f', 'p', 'enter'].includes(event.key.toLowerCase())) return;
       const currentVideos = videosRef.current;
       const currentSelected = selectedRef.current;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a' && currentVideos) {
@@ -182,6 +193,21 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
       if (event.key.toLowerCase() === 'e' && currentSelected.size) {
         event.preventDefault();
         setEditingIds([...currentSelected]);
+      }
+      if (
+        catalogView === 'library' &&
+        (event.key.toLowerCase() === 'p' ||
+          (event.key === 'Enter' &&
+            (target === document.body ||
+              (target instanceof Element && Boolean(target.closest('[role="option"]'))) ||
+              (document.activeElement instanceof Element &&
+                Boolean(document.activeElement.closest('[role="option"]')))))) &&
+        currentSelected.size === 1 &&
+        currentVideos
+      ) {
+        event.preventDefault();
+        const item = currentVideos.find((v) => currentSelected.has(v.id));
+        if (item) setPlaying(item);
       }
       if (event.key.toLowerCase() === 'f' && currentSelected.size === 1) {
         event.preventDefault();
@@ -235,7 +261,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     return () => window.removeEventListener('keydown', key);
     // reload intentionally reads the latest query and is recreated during render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, editingIds, editorDirty, selected, videos]);
+  }, [api, editingIds, editorDirty, selected, videos, playing]);
 
   const queryRef = useRef(query);
   queryRef.current = query;
@@ -524,6 +550,15 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
               </li>
             ))}
           </ul>
+          <Playlists
+            api={api}
+            selectedIds={[...selected]}
+            refreshToken={playlistRefresh}
+            onPlay={(entry, entries) => {
+              setPlayingPlaylist({ entries, index: entries.indexOf(entry) });
+              setPlaying({ id: entry.videoId, displayTitle: entry.title });
+            }}
+          />
         </aside>
         <section className="catalog" aria-label="Videos">
           <div className="catalog-head">
@@ -619,6 +654,16 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
                   </button>
                   <button
                     type="button"
+                    disabled={selected.size !== 1}
+                    onClick={() => {
+                      const item = videos.find((v) => selected.has(v.id));
+                      if (item) setPlaying(item);
+                    }}
+                  >
+                    Play
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void onExclude()}
                     disabled={busy || selected.size === 0}
                   >
@@ -708,6 +753,45 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
               canUndo: true,
               token,
             });
+          }}
+        />
+      ) : null}
+      {playing ? (
+        <Player
+          api={api}
+          video={playing}
+          playlist={
+            playingPlaylist
+              ? {
+                  ...playingPlaylist,
+                  onChange: (index) => {
+                    setPlayingPlaylist((current) => {
+                      const next = current?.entries[index];
+                      if (!current || !next?.available) return current;
+                      setPlaying({ id: next.videoId, displayTitle: next.title });
+                      return { ...current, index };
+                    });
+                  },
+                  onEntryUpdate: (updated) => {
+                    setPlayingPlaylist((current) =>
+                      current
+                        ? {
+                            ...current,
+                            entries: current.entries.map((entry) =>
+                              entry.id === updated.id ? updated : entry,
+                            ),
+                          }
+                        : current,
+                    );
+                    setPlaylistRefresh((value) => value + 1);
+                  },
+                }
+              : undefined
+          }
+          onClose={() => {
+            setPlaying(null);
+            setPlayingPlaylist(null);
+            setPlaylistRefresh((value) => value + 1);
           }}
         />
       ) : null}

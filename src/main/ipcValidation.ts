@@ -46,6 +46,23 @@ export function searchText(value: unknown): string {
   if (typeof value !== 'string' || value.length > 120) throw new Error('Invalid search text.');
   return value;
 }
+export function finiteTime(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0)
+    throw new Error('Time must be a finite non-negative number.');
+  return value;
+}
+export function bookmarkLabel(value: unknown): string | null {
+  if (value == null || value === '') return null;
+  if (typeof value !== 'string') throw new Error('Invalid bookmark label.');
+  const clean = value.trim();
+  if (!clean) return null;
+  if (clean.length > 200) throw new Error('Bookmark label is too long.');
+  return clean;
+}
+export function moveDelta(value: unknown): -1 | 1 {
+  if (value !== -1 && value !== 1) throw new Error('Move must be -1 or 1.');
+  return value;
+}
 export function noArguments(values: readonly unknown[]): void {
   if (values.length !== 0) throw new Error('This operation takes no arguments.');
 }
