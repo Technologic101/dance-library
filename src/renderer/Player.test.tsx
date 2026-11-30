@@ -162,7 +162,7 @@ describe('practice player interactions', () => {
         videoId: 'video-2',
         loopA: 2,
         loopB: 4,
-        speed: null,
+        speed: 1.5,
         title: 'Two',
         available: 1,
       },
@@ -174,7 +174,12 @@ describe('practice player interactions', () => {
     fireEvent.keyDown(window, { key: 'N', shiftKey: true });
     expect(changed).toHaveBeenCalledWith(1);
     cleanup();
-    await renderPlayer(api(), { playlist: { entries, index: 1, onChange: changed } });
+    const segmented = await renderPlayer(api(), {
+      playlist: { entries, index: 1, onChange: changed },
+    });
+    fireEvent.loadedMetadata(segmented);
+    expect(segmented.currentTime).toBe(2);
+    expect(segmented.playbackRate).toBe(1.5);
     expect(screen.getByText(/A 2.00s.*B 4.00s/)).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'p' });
     expect(changed).toHaveBeenCalledWith(0);
@@ -183,18 +188,18 @@ describe('practice player interactions', () => {
   it('shows offline volume and unsupported-format messages', async () => {
     render(
       <Player
-        api={api({ status: 'offline', volumeLabel: 'Archive SSD' })}
+        api={api({ status: 'offline', label: 'Archive SSD', labelKind: 'drive' })}
         video={video}
         onClose={vi.fn()}
       />,
     );
-    expect(await screen.findByText(/isn't connected \(Archive SSD\)/)).toBeInTheDocument();
+    expect(await screen.findByText(/Drive “Archive SSD” isn't connected/)).toBeInTheDocument();
     cleanup();
     const media = await renderPlayer();
     Object.defineProperty(media, 'error', { configurable: true, value: { code: 4 } });
     fireEvent.error(media);
     expect(
-      screen.getByText(/Can't play this format.*basic\.mp4.*\/Dance\/basic\.mp4/),
+      await screen.findByText(/Can't play this format.*basic\.mp4.*\/Dance\/basic\.mp4/),
     ).toBeInTheDocument();
   });
 });

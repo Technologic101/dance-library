@@ -44,8 +44,8 @@ const api: DanceLibraryApi = {
     ipcRenderer.invoke(IpcChannels.addPlaylistEntries, id, videoIds),
   removePlaylistEntry: (id) => ipcRenderer.invoke(IpcChannels.removePlaylistEntry, id),
   movePlaylistEntry: (id, delta) => ipcRenderer.invoke(IpcChannels.movePlaylistEntry, id, delta),
-  setPlaylistEntryLoop: (id, a, b) =>
-    ipcRenderer.invoke(IpcChannels.setPlaylistEntryLoop, id, a, b),
+  setPlaylistEntryLoop: (id, a, b, speed) =>
+    ipcRenderer.invoke(IpcChannels.setPlaylistEntryLoop, id, a, b, speed),
   onScanProgress(listener) {
     const wrapped = (_event: IpcRendererEvent, progress: ScanProgress) => listener(progress);
     ipcRenderer.on(IpcChannels.scanProgress, wrapped);

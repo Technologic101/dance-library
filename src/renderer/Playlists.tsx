@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DanceLibraryApi, Playlist, PlaylistEntry } from '../shared/api';
 
 export function Playlists({
@@ -15,10 +15,29 @@ export function Playlists({
     [entries, setEntries] = useState<PlaylistEntry[]>([]),
     [name, setName] = useState(''),
     [rename, setRename] = useState('');
-  const reload = useCallback(() => api.listPlaylists().then(setLists), [api]);
+  const [error, setError] = useState('');
+  const request = useRef(0);
+  const reload = useCallback(
+    () =>
+      api
+        .listPlaylists()
+        .then(setLists)
+        .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))),
+    [api],
+  );
   const reloadEntries = useCallback(
     (id = active) =>
-      id ? api.listPlaylistEntries(id).then(setEntries) : Promise.resolve(setEntries([])),
+      id
+        ? (() => {
+            const current = ++request.current;
+            return api
+              .listPlaylistEntries(id)
+              .then((rows) => {
+                if (current === request.current) setEntries(rows);
+              })
+              .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+          })()
+        : Promise.resolve(setEntries([])),
     [active, api],
   );
   useEffect(() => {
@@ -27,9 +46,12 @@ export function Playlists({
   useEffect(() => {
     void reloadEntries(active);
   }, [active, reloadEntries]);
+  const report = (caught: unknown) =>
+    setError(caught instanceof Error ? caught.message : String(caught));
   return (
     <section className="playlists" aria-label="Practice playlists">
       <h2>Playlists</h2>
+      {error ? <p role="alert">{error}</p> : null}
       <label>
         Playlist{' '}
         <select value={active} onChange={(e) => setActive(e.target.value)}>
@@ -51,10 +73,13 @@ export function Playlists({
         <button
           disabled={!name.trim()}
           onClick={() =>
-            void api.createPlaylist(name).then((x) => {
-              setName('');
-              return reload().then(() => setActive(x.id));
-            })
+            void api
+              .createPlaylist(name)
+              .then((x) => {
+                setName('');
+                return reload().then(() => setActive(x.id));
+              })
+              .catch(report)
           }
         >
           Create
@@ -62,7 +87,12 @@ export function Playlists({
       </div>
       <button
         disabled={!active || !selectedIds.length}
-        onClick={() => void api.addPlaylistEntries(active, selectedIds).then(() => reloadEntries())}
+        onClick={() =>
+          void api
+            .addPlaylistEntries(active, selectedIds)
+            .then(() => reloadEntries())
+            .catch(report)
+        }
       >
         Add selection
       </button>
@@ -78,10 +108,13 @@ export function Playlists({
           <button
             disabled={!rename.trim()}
             onClick={() =>
-              void api.renamePlaylist(active, rename).then(() => {
-                setRename('');
-                return reload();
-              })
+              void api
+                .renamePlaylist(active, rename)
+                .then(() => {
+                  setRename('');
+                  return reload();
+                })
+                .catch(report)
             }
           >
             Rename
@@ -95,11 +128,14 @@ export function Playlists({
                   `Delete playlist “${selected.name}”? Video files will not be deleted.`,
                 )
               )
-                void api.deletePlaylist(active).then(() => {
-                  setActive('');
-                  setEntries([]);
-                  return reload();
-                });
+                void api
+                  .deletePlaylist(active)
+                  .then(() => {
+                    setActive('');
+                    setEntries([]);
+                    return reload();
+                  })
+                  .catch(report);
             }}
           >
             Delete playlist
@@ -114,7 +150,10 @@ export function Playlists({
               if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
               event.preventDefault();
               const delta = event.key === 'ArrowUp' ? -1 : 1;
-              void api.movePlaylistEntry(entry.id, delta).then(() => reloadEntries());
+              void api
+                .movePlaylistEntry(entry.id, delta)
+                .then(() => reloadEntries())
+                .catch(report);
             }}
           >
             <button disabled={!entry.available} onClick={() => onPlay(entry, entries)}>
@@ -123,20 +162,35 @@ export function Playlists({
             <button
               aria-label={`Move ${entry.title} up`}
               disabled={index === 0}
-              onClick={() => void api.movePlaylistEntry(entry.id, -1).then(() => reloadEntries())}
+              onClick={() =>
+                void api
+                  .movePlaylistEntry(entry.id, -1)
+                  .then(() => reloadEntries())
+                  .catch(report)
+              }
             >
               ↑
             </button>
             <button
               aria-label={`Move ${entry.title} down`}
               disabled={index === entries.length - 1}
-              onClick={() => void api.movePlaylistEntry(entry.id, 1).then(() => reloadEntries())}
+              onClick={() =>
+                void api
+                  .movePlaylistEntry(entry.id, 1)
+                  .then(() => reloadEntries())
+                  .catch(report)
+              }
             >
               ↓
             </button>
             <button
               aria-label={`Remove ${entry.title}`}
-              onClick={() => void api.removePlaylistEntry(entry.id).then(() => reloadEntries())}
+              onClick={() =>
+                void api
+                  .removePlaylistEntry(entry.id)
+                  .then(() => reloadEntries())
+                  .catch(report)
+              }
             >
               Remove
             </button>

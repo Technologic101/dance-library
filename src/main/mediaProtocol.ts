@@ -6,11 +6,21 @@ import { protocol } from 'electron';
 
 const LOCATION_ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
 
-export function registerMediaScheme(): void {
+export function registerAppSchemes(): void {
   protocol.registerSchemesAsPrivileged([
     {
+      scheme: 'dance-thumb',
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        corsEnabled: true,
+        stream: true,
+      },
+    },
+    {
       scheme: 'dl-media',
-      privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true },
+      privileges: { standard: true, secure: true, stream: true },
     },
   ]);
 }
@@ -67,7 +77,14 @@ export function createMediaRequestHandler(
         return safeResponse(404);
       const url = new URL(request.url);
       const parts = url.pathname.split('/').filter(Boolean);
-      if (url.protocol !== 'dl-media:' || url.hostname !== 'location' || parts.length !== 1)
+      if (
+        url.protocol !== 'dl-media:' ||
+        url.hostname !== 'location' ||
+        parts.length !== 1 ||
+        url.username ||
+        url.password ||
+        url.port
+      )
         return safeResponse(404);
       if (url.search || url.hash || !LOCATION_ID.test(parts[0]!)) return safeResponse(404);
       id = parts[0]!;
@@ -77,8 +94,10 @@ export function createMediaRequestHandler(
     const row = deps.lookup(id);
     if (!row) return safeResponse(404);
     try {
+      if (request.signal.aborted) return safeResponse(499);
       const real = await deps.realpath(row.path);
       const info = await deps.stat(real);
+      if (request.signal.aborted) return safeResponse(499);
       if (!info.isFile()) return safeResponse(404);
       const size = info.size;
       const parsed = parseRange(request.headers.get('range'), size);

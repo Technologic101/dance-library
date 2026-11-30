@@ -29,6 +29,13 @@ export const SEARCH_BACKFILL_SQL = `
   JOIN videos v ON v.id = k.video_id;
 `;
 
+function backfillBookmarkLabels(db: Database.Database): void {
+  if (!hasTable(db, 'bookmarks')) return;
+  db.exec(`UPDATE videos_fts SET notes=TRIM(notes || ' ' || COALESCE((SELECT group_concat(label,' ')
+    FROM bookmarks WHERE video_id=(SELECT video_id FROM video_search_keys WHERE rowid=videos_fts.rowid)
+      AND label IS NOT NULL),''))`);
+}
+
 const TAGS_FOR = (videoId: string) => `
   COALESCE((
     SELECT group_concat(t.name, ' ')
@@ -197,6 +204,7 @@ export function repairSearchIndex(db: Database.Database): void {
       installSearchSchema(db);
       installCatalogSearchTriggers(db);
       db.exec(SEARCH_BACKFILL_SQL);
+      backfillBookmarkLabels(db);
       normalizeStoredCaptureDates(db);
     });
     rebuildLegacy();
@@ -212,6 +220,7 @@ export function repairSearchIndex(db: Database.Database): void {
     db.exec(`DELETE FROM videos_fts`);
     db.exec(`DELETE FROM video_search_keys`);
     db.exec(SEARCH_BACKFILL_SQL);
+    backfillBookmarkLabels(db);
   });
   rebuild();
 }

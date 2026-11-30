@@ -2,22 +2,11 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import type Database from 'better-sqlite3';
 import type { Bookmark, PlaybackSource, Playlist } from '../shared/api';
+import { createRepository } from './indexer/repository';
 
 export function createPracticeService(db: Database.Database) {
-  const resolve = (id: string) => {
-    const seen = new Set<string>();
-    let current = id;
-    while (!seen.has(current)) {
-      seen.add(current);
-      const next = db
-        .prepare('SELECT to_id FROM video_redirects WHERE from_id=?')
-        .pluck()
-        .get(current);
-      if (typeof next !== 'string') break;
-      current = next;
-    }
-    return current;
-  };
+  const repository = createRepository(db);
+  const resolve = (id: string) => repository.resolveVideoId(id);
   const listBookmarks = (videoId: string) =>
     db
       .prepare(
@@ -32,11 +21,15 @@ export function createPracticeService(db: Database.Database) {
       )
       .all() as Playlist[];
   return {
-    getPlaybackSource(videoId: string): PlaybackSource {
+    async getPlaybackSource(videoId: string): Promise<PlaybackSource> {
       const id = resolve(videoId);
+      const video = db.prepare('SELECT excluded FROM videos WHERE id=?').get(id) as
+        { excluded: number } | undefined;
+      if (video?.excluded) return { status: 'excluded' };
       const rows = db
         .prepare(
-          `SELECT loc.id,loc.path,loc.filename,loc.presence,lib.label AS volumeLabel,v.frame_rate AS frameRate
+          `SELECT loc.id,loc.path,loc.filename,loc.presence,lib.label AS libraryLabel,
+             NULLIF(loc.volume_id,'') AS driveLabel,v.frame_rate AS frameRate
            FROM video_locations loc JOIN libraries lib ON lib.id=loc.library_id
            JOIN videos v ON v.id=loc.video_id WHERE loc.video_id=? AND v.excluded=0
            ORDER BY CASE loc.presence WHEN 'present' THEN 0 ELSE 1 END, loc.created_at`,
@@ -46,11 +39,18 @@ export function createPracticeService(db: Database.Database) {
         path: string;
         filename: string;
         presence: string;
-        volumeLabel: string;
+        libraryLabel: string;
+        driveLabel: string | null;
         frameRate: number | null;
       }[];
       for (const row of rows) {
-        if (row.presence === 'present' && fs.existsSync(row.path))
+        if (
+          row.presence === 'present' &&
+          (await fs.promises.stat(row.path).then(
+            (x) => x.isFile(),
+            () => false,
+          ))
+        )
           return {
             status: 'ready',
             url: `dl-media://location/${row.id}`,
@@ -59,7 +59,14 @@ export function createPracticeService(db: Database.Database) {
             frameRate: row.frameRate,
           };
       }
-      return { status: 'offline', volumeLabel: rows[0]?.volumeLabel ?? 'unknown drive' };
+      const row = rows[0];
+      return row?.driveLabel
+        ? { status: 'offline', label: row.driveLabel, labelKind: 'drive' }
+        : {
+            status: 'offline',
+            label: row?.libraryLabel ?? 'unknown library',
+            labelKind: 'library',
+          };
     },
     listBookmarks,
     addBookmark(videoId: string, timeSeconds: number, label: string | null) {
@@ -104,11 +111,10 @@ export function createPracticeService(db: Database.Database) {
       return { id, name, createdAt: now, updatedAt: now };
     },
     renamePlaylist(id: string, name: string) {
-      db.prepare('UPDATE playlists SET name=?,updated_at=? WHERE id=?').run(
-        name,
-        new Date().toISOString(),
-        id,
-      );
+      const result = db
+        .prepare('UPDATE playlists SET name=?,updated_at=? WHERE id=?')
+        .run(name, new Date().toISOString(), id);
+      if (!result.changes) throw new Error('Playlist not found.');
     },
     deletePlaylist(id: string) {
       db.prepare('DELETE FROM playlists WHERE id=?').run(id);
@@ -118,7 +124,8 @@ export function createPracticeService(db: Database.Database) {
         .prepare(
           `SELECT e.id,e.playlist_id AS playlistId,e.position,e.video_id AS videoId,
         e.loop_a AS loopA,e.loop_b AS loopB,e.speed,COALESCE(v.title,loc.filename,'Unavailable video') AS title,
-        CASE WHEN v.id IS NULL THEN 0 ELSE 1 END AS available
+        CASE WHEN v.excluded=0 AND EXISTS(SELECT 1 FROM video_locations present
+          WHERE present.video_id=e.video_id AND present.presence='present') THEN 1 ELSE 0 END AS available
         FROM playlist_entries e LEFT JOIN videos v ON v.id=e.video_id
         LEFT JOIN video_locations loc ON loc.id=(SELECT id FROM video_locations WHERE video_id=e.video_id ORDER BY created_at LIMIT 1)
         WHERE e.playlist_id=? ORDER BY e.position`,
@@ -158,8 +165,13 @@ export function createPracticeService(db: Database.Database) {
         .prepare('SELECT playlist_id AS playlistId,position FROM playlist_entries WHERE id=?')
         .get(id) as { playlistId: string; position: number } | undefined;
       if (!row) return;
-      const target = row.position + delta;
-      if (target < 0) return;
+      const neighbor = db
+        .prepare(
+          `SELECT id,position FROM playlist_entries WHERE playlist_id=? AND
+         position ${delta < 0 ? '<' : '>'} ? ORDER BY position ${delta < 0 ? 'DESC' : 'ASC'} LIMIT 1`,
+        )
+        .get(row.playlistId, row.position) as { id: string; position: number } | undefined;
+      if (!neighbor) return;
       db.transaction(() => {
         const temporary = Number(
           db
@@ -168,16 +180,20 @@ export function createPracticeService(db: Database.Database) {
             .get(row.playlistId),
         );
         db.prepare('UPDATE playlist_entries SET position=? WHERE id=?').run(temporary, id);
-        db.prepare('UPDATE playlist_entries SET position=? WHERE playlist_id=? AND position=?').run(
+        db.prepare('UPDATE playlist_entries SET position=? WHERE id=?').run(
           row.position,
-          row.playlistId,
-          target,
+          neighbor.id,
         );
-        db.prepare('UPDATE playlist_entries SET position=? WHERE id=?').run(target, id);
+        db.prepare('UPDATE playlist_entries SET position=? WHERE id=?').run(neighbor.position, id);
       })();
     },
-    setPlaylistEntryLoop(id: string, a: number | null, b: number | null) {
-      db.prepare('UPDATE playlist_entries SET loop_a=?,loop_b=? WHERE id=?').run(a, b, id);
+    setPlaylistEntryLoop(id: string, a: number | null, b: number | null, speed: number | null) {
+      db.prepare('UPDATE playlist_entries SET loop_a=?,loop_b=?,speed=? WHERE id=?').run(
+        a,
+        b,
+        speed,
+        id,
+      );
     },
   };
 }

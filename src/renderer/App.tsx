@@ -154,6 +154,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   useEffect(() => {
     function key(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
+      if (playing) return;
       if (
         (event.ctrlKey || event.metaKey) &&
         event.key.toLowerCase() === 'z' &&
@@ -172,12 +173,9 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         void undoEdit();
         return;
       }
-      if (
-        playing ||
-        editingIdsRef.current ||
-        (target instanceof Element && target.closest('.detail-panel'))
-      )
+      if (editingIdsRef.current || (target instanceof Element && target.closest('.detail-panel')))
         return;
+      if (event.repeat) return;
       if (
         target instanceof Element &&
         target.matches('input, textarea, select, [contenteditable=true]')
@@ -196,7 +194,13 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         setEditingIds([...currentSelected]);
       }
       if (
-        (event.key.toLowerCase() === 'p' || event.key === 'Enter') &&
+        catalogView === 'library' &&
+        (event.key.toLowerCase() === 'p' ||
+          (event.key === 'Enter' &&
+            (target === document.body ||
+              (target instanceof Element && Boolean(target.closest('[role="option"]'))) ||
+              (document.activeElement instanceof Element &&
+                Boolean(document.activeElement.closest('[role="option"]')))))) &&
         currentSelected.size === 1 &&
         currentVideos
       ) {
@@ -765,6 +769,13 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
                       setPlaying({ id: next.videoId, displayTitle: next.title });
                     }
                   },
+                  onEntryUpdate: (updated) =>
+                    setPlayingPlaylist({
+                      ...playingPlaylist,
+                      entries: playingPlaylist.entries.map((entry) =>
+                        entry.id === updated.id ? updated : entry,
+                      ),
+                    }),
                 }
               : undefined
           }

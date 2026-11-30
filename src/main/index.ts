@@ -25,8 +25,8 @@ import { parseVideoQuery } from '../shared/search';
 import { collectHealth } from './health';
 import { createLibraryService, type LibraryService } from './libraryService';
 import { catalogPath, openCatalog } from './db/catalog';
-import { handleThumbProtocol, registerThumbScheme } from './thumbsProtocol';
-import { handleMediaProtocol, registerMediaScheme } from './mediaProtocol';
+import { handleThumbProtocol } from './thumbsProtocol';
+import { handleMediaProtocol, registerAppSchemes } from './mediaProtocol';
 import { createPracticeService, type PracticeService } from './practiceService';
 import {
   optionalUndoToken,
@@ -45,8 +45,7 @@ if (started) app.quit();
 
 // Stable folder name. The installer display name stays "Dance Library".
 app.setName('dance-library');
-registerThumbScheme();
-registerMediaScheme();
+registerAppSchemes();
 
 function unpackagedEnv(name: string): string | undefined {
   if (app.isPackaged) return undefined;
@@ -199,7 +198,7 @@ function registerIpc(service: LibraryService, practice: PracticeService): void {
         title: 'Remove library folder',
         message: `Remove "${library.label}" from the catalog?`,
         detail:
-          'Locations in this folder are removed from the catalog. Video files stay where they are. A video you have titled, tagged, or excluded is kept.',
+          'Locations in this folder are removed from the catalog. Video files stay where they are. A video you have titled, tagged, excluded, bookmarked, or added to a playlist is kept.',
       };
       const confirm = parent
         ? await dialog.showMessageBox(parent, options)
@@ -251,13 +250,15 @@ function registerIpc(service: LibraryService, practice: PracticeService): void {
   ipcMain.handle(IpcChannels.movePlaylistEntry, (_e, id, delta) =>
     practice.movePlaylistEntry(videoId(id), moveDelta(delta)),
   );
-  ipcMain.handle(IpcChannels.setPlaylistEntryLoop, (_e, id, a, b) => {
+  ipcMain.handle(IpcChannels.setPlaylistEntryLoop, (_e, id, a, b, speed) => {
     const entryId = videoId(id);
-    if (a == null && b == null) return practice.setPlaylistEntryLoop(entryId, null, null);
+    if (a == null && b == null) return practice.setPlaylistEntryLoop(entryId, null, null, null);
     const start = finiteTime(a),
       end = finiteTime(b);
     if (!(start < end)) throw new Error('Loop start must be before loop end.');
-    return practice.setPlaylistEntryLoop(entryId, start, end);
+    const rate = finiteTime(speed);
+    if (rate < 0.25 || rate > 2) throw new Error('Invalid playback speed.');
+    return practice.setPlaylistEntryLoop(entryId, start, end, rate);
   });
 
   ipcMain.handle(IpcChannels.viewReady, async (event) => {

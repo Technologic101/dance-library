@@ -830,6 +830,7 @@ function canSkipProbe(
   if (!video.contentHash || video.metadataError) return false;
   if (!video.fullHash && !deps.hashCoversFile(location.sizeBytes ?? stat.size)) return false;
   if (video.durationMs == null && video.videoCodec == null) return false;
+  if (!video.frameRateProbed) return false;
   if (!video.thumbnailFile || !deps.thumbnailExists(video.thumbnailFile)) return false;
   return true;
 }

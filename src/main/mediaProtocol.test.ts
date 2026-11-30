@@ -82,6 +82,8 @@ describe('media protocol', () => {
       'dl-media://location/C:%5Csecret',
       'dl-media://location/%20loc',
       'dl-media://location/loc#fragment',
+      'dl-media://user@location/loc',
+      'dl-media://location:99/loc',
     ])
       expect(
         (
@@ -142,6 +144,21 @@ describe('media protocol', () => {
     await closed;
     expect(response.status).toBe(200);
     expect(opened).toEqual(['r']);
+  });
+  it('closes the descriptor when the response body is cancelled', async () => {
+    const { db } = setup();
+    let close!: () => void;
+    const closed = new Promise<void>((resolve) => (close = resolve));
+    const handler = createMediaRequestHandler(db, {
+      createReadStream(file, options) {
+        const stream = fs.createReadStream(file, options);
+        stream.once('close', close);
+        return stream;
+      },
+    });
+    const response = await handler(new Request('dl-media://location/loc'));
+    await response.body?.cancel();
+    await closed;
   });
   it('contains an injected mid-stream read error', async () => {
     const { db } = setup();

@@ -7,6 +7,7 @@ export const migration008: Migration = {
   up(db) {
     db.exec(`
       ALTER TABLE videos ADD COLUMN frame_rate REAL CHECK(frame_rate IS NULL OR frame_rate > 0);
+      ALTER TABLE videos ADD COLUMN frame_rate_probed INTEGER NOT NULL DEFAULT 0 CHECK(frame_rate_probed IN (0,1));
 
       CREATE TABLE bookmarks (
         id TEXT PRIMARY KEY,
@@ -83,22 +84,17 @@ export const migration008: Migration = {
     END;
 
       CREATE TRIGGER bookmarks_fts_insert AFTER INSERT ON bookmarks BEGIN
-        UPDATE videos_fts SET notes=TRIM(COALESCE((SELECT notes FROM videos WHERE id=new.video_id),'') || ' ' || COALESCE((
-          SELECT group_concat(label, ' ') FROM bookmarks
-          WHERE video_id=new.video_id AND label IS NOT NULL), ''))
+        UPDATE videos_fts SET notes=TRIM(COALESCE((SELECT notes FROM videos WHERE id=new.video_id),'') || ' ' || COALESCE((SELECT event_name FROM videos WHERE id=new.video_id),'') || ' ' || COALESCE((SELECT s.name FROM videos v LEFT JOIN styles s ON s.id=v.style_id WHERE v.id=new.video_id),'') || ' ' || COALESCE((SELECT group_concat(i.name,' ') FROM video_instructors vi JOIN instructors i ON i.id=vi.instructor_id WHERE vi.video_id=new.video_id),'') || ' ' || COALESCE((SELECT group_concat(label,' ') FROM bookmarks WHERE video_id=new.video_id AND label IS NOT NULL),'') )
         WHERE rowid=(SELECT rowid FROM video_search_keys WHERE video_id=new.video_id);
       END;
       CREATE TRIGGER bookmarks_fts_update AFTER UPDATE ON bookmarks BEGIN
-        UPDATE videos_fts SET notes=TRIM(COALESCE((SELECT notes FROM videos WHERE id=old.video_id),'') || ' ' ||
-          COALESCE((SELECT group_concat(label,' ') FROM bookmarks WHERE video_id=old.video_id),'') )
+        UPDATE videos_fts SET notes=TRIM(COALESCE((SELECT notes FROM videos WHERE id=old.video_id),'') || ' ' || COALESCE((SELECT event_name FROM videos WHERE id=old.video_id),'') || ' ' || COALESCE((SELECT s.name FROM videos v LEFT JOIN styles s ON s.id=v.style_id WHERE v.id=old.video_id),'') || ' ' || COALESCE((SELECT group_concat(i.name,' ') FROM video_instructors vi JOIN instructors i ON i.id=vi.instructor_id WHERE vi.video_id=old.video_id),'') || ' ' || COALESCE((SELECT group_concat(label,' ') FROM bookmarks WHERE video_id=old.video_id AND label IS NOT NULL),'') )
         WHERE rowid=(SELECT rowid FROM video_search_keys WHERE video_id=old.video_id);
-        UPDATE videos_fts SET notes=TRIM(COALESCE((SELECT notes FROM videos WHERE id=new.video_id),'') || ' ' ||
-          COALESCE((SELECT group_concat(label,' ') FROM bookmarks WHERE video_id=new.video_id),'') )
+        UPDATE videos_fts SET notes=TRIM(COALESCE((SELECT notes FROM videos WHERE id=new.video_id),'') || ' ' || COALESCE((SELECT event_name FROM videos WHERE id=new.video_id),'') || ' ' || COALESCE((SELECT s.name FROM videos v LEFT JOIN styles s ON s.id=v.style_id WHERE v.id=new.video_id),'') || ' ' || COALESCE((SELECT group_concat(i.name,' ') FROM video_instructors vi JOIN instructors i ON i.id=vi.instructor_id WHERE vi.video_id=new.video_id),'') || ' ' || COALESCE((SELECT group_concat(label,' ') FROM bookmarks WHERE video_id=new.video_id AND label IS NOT NULL),'') )
         WHERE rowid=(SELECT rowid FROM video_search_keys WHERE video_id=new.video_id);
       END;
       CREATE TRIGGER bookmarks_fts_delete AFTER DELETE ON bookmarks BEGIN
-        UPDATE videos_fts SET notes=TRIM(COALESCE((SELECT notes FROM videos WHERE id=old.video_id),'') || ' ' ||
-          COALESCE((SELECT group_concat(label,' ') FROM bookmarks WHERE video_id=old.video_id),'') )
+        UPDATE videos_fts SET notes=TRIM(COALESCE((SELECT notes FROM videos WHERE id=old.video_id),'') || ' ' || COALESCE((SELECT event_name FROM videos WHERE id=old.video_id),'') || ' ' || COALESCE((SELECT s.name FROM videos v LEFT JOIN styles s ON s.id=v.style_id WHERE v.id=old.video_id),'') || ' ' || COALESCE((SELECT group_concat(i.name,' ') FROM video_instructors vi JOIN instructors i ON i.id=vi.instructor_id WHERE vi.video_id=old.video_id),'') || ' ' || COALESCE((SELECT group_concat(label,' ') FROM bookmarks WHERE video_id=old.video_id AND label IS NOT NULL),'') )
         WHERE rowid=(SELECT rowid FROM video_search_keys WHERE video_id=old.video_id);
       END;
     `);

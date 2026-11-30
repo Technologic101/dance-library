@@ -141,7 +141,7 @@ function secondsOf(value: string | number | undefined): number | null {
   return parsed;
 }
 
-function parseFrameRate(value: string | undefined): number | null {
+export function parseFrameRate(value: string | undefined): number | null {
   if (!value) return null;
   const [numeratorText, denominatorText = '1'] = value.split('/');
   const numerator = Number(numeratorText);
@@ -154,7 +154,7 @@ function parseFrameRate(value: string | undefined): number | null {
   )
     return null;
   const rate = numerator / denominator;
-  return rate <= 240 ? rate : null;
+  return rate <= 1000 ? rate : null;
 }
 
 function readTimestamp(

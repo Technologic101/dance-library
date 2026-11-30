@@ -263,7 +263,8 @@ export type AddLibrariesResult = {
 export type RemoveLibraryResult = { ok: true } | { ok: false; message: string };
 export type PlaybackSource =
   | { status: 'ready'; url: string; filename: string; location: string; frameRate?: number | null }
-  | { status: 'offline'; volumeLabel: string };
+  | { status: 'offline'; label: string; labelKind: 'drive' | 'library' }
+  | { status: 'excluded' };
 export type Bookmark = {
   id: string;
   videoId: string;
@@ -335,5 +336,10 @@ export type DanceLibraryApi = {
   addPlaylistEntries: (id: string, videoIds: string[]) => Promise<void>;
   removePlaylistEntry: (id: string) => Promise<void>;
   movePlaylistEntry: (id: string, delta: number) => Promise<void>;
-  setPlaylistEntryLoop: (id: string, a: number | null, b: number | null) => Promise<void>;
+  setPlaylistEntryLoop: (
+    id: string,
+    a: number | null,
+    b: number | null,
+    speed: number | null,
+  ) => Promise<void>;
 };

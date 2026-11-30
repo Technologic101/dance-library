@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { migrate } from './db/migrate';
 import { createPracticeService } from './practiceService';
 import { createRepository } from './indexer/repository';
+import type { PlaylistEntry } from '../shared/api';
 const dirs: string[] = [],
   dbs: Database.Database[] = [];
 afterEach(() => {
@@ -43,11 +44,15 @@ describe('practice service', () => {
     s.deleteBookmark(late.id);
     expect(s.listBookmarks('keep')).toHaveLength(1);
   });
-  it('falls back to offline and manages playlist order', () => {
+  it('falls back to offline and manages playlist order', async () => {
     const { file, s } = setup();
-    expect(s.getPlaybackSource('keep')).toMatchObject({ status: 'ready' });
+    expect(await s.getPlaybackSource('keep')).toMatchObject({ status: 'ready' });
     fs.unlinkSync(file);
-    expect(s.getPlaybackSource('keep')).toEqual({ status: 'offline', volumeLabel: 'USB' });
+    expect(await s.getPlaybackSource('keep')).toEqual({
+      status: 'offline',
+      label: 'USB',
+      labelKind: 'library',
+    });
     const p = s.createPlaylist('Practice');
     s.addPlaylistEntries(p.id, ['keep', 'drop']);
     let rows = s.listPlaylistEntries(p.id) as { videoId: string }[];
@@ -64,5 +69,52 @@ describe('practice service', () => {
     createRepository(db).mergeVideos('keep', ['drop'], 'now');
     expect(s.listBookmarks('drop')[0]?.id).toBe(mark.id);
     expect((s.listPlaylistEntries(p.id)[0] as { videoId: string }).videoId).toBe('keep');
+  });
+  it('keeps full metadata searchable through bookmark changes and merges', () => {
+    const { db, s } = setup();
+    db.prepare("INSERT INTO styles(id,name,created_at) VALUES('style','Review Zouk','t')").run();
+    db.prepare("INSERT INTO instructors(id,name,created_at) VALUES('teacher','Maria','t')").run();
+    db.prepare("UPDATE videos SET style_id='style',event_name='Berlin 2024' WHERE id='keep'").run();
+    db.prepare(
+      "INSERT INTO video_instructors(video_id,instructor_id) VALUES('keep','teacher')",
+    ).run();
+    const assertTerms = () =>
+      ['zouk', 'maria', 'berlin'].forEach((text) =>
+        expect(createRepository(db).listVideoSummaries({ text })).toHaveLength(1),
+      );
+    const mark = s.addBookmark('keep', 2, 'Start');
+    assertTerms();
+    s.updateBookmark(mark.id, 3, 'Turn');
+    assertTerms();
+    s.deleteBookmark(mark.id);
+    assertTerms();
+    const merged = s.addBookmark('drop', 4, 'Merge');
+    createRepository(db).mergeVideos('keep', ['drop'], 'now');
+    expect(s.listBookmarks('keep').some((x) => x.id === merged.id)).toBe(true);
+    assertTerms();
+  });
+  it('does not move beyond playlist ends and compacts after middle removal', () => {
+    const { s } = setup();
+    const p = s.createPlaylist('Order');
+    s.addPlaylistEntries(p.id, ['keep', 'drop', 'keep']);
+    let rows = s.listPlaylistEntries(p.id) as PlaylistEntry[];
+    s.movePlaylistEntry(rows[2]!.id, 1);
+    expect((s.listPlaylistEntries(p.id) as PlaylistEntry[]).map((x) => x.position)).toEqual([
+      0, 1, 2,
+    ]);
+    s.removePlaylistEntry(rows[1]!.id);
+    rows = s.listPlaylistEntries(p.id) as PlaylistEntry[];
+    expect(rows.map((x) => x.position)).toEqual([0, 1]);
+  });
+  it('retains bookmarked and playlist videos while folders are removed and re-added', () => {
+    const { db, s } = setup();
+    s.addBookmark('keep', 1, 'Keep me');
+    const p = s.createPlaylist('Keep');
+    s.addPlaylistEntries(p.id, ['drop']);
+    db.prepare('DELETE FROM video_locations').run();
+    createRepository(db).deleteEmptyOrphans();
+    expect(db.prepare('SELECT id FROM videos ORDER BY id').pluck().all()).toEqual(['drop', 'keep']);
+    expect(s.listBookmarks('keep')).toHaveLength(1);
+    expect(s.listPlaylistEntries(p.id)).toHaveLength(1);
   });
 });

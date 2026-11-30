@@ -4,7 +4,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 import { resolveBundledTool } from '../binaries';
-import { parseFfprobeJson, probeVideo } from './ffprobe';
+import { parseFfprobeJson, parseFrameRate, probeVideo } from './ffprobe';
 
 const directories: string[] = [];
 
@@ -19,6 +19,14 @@ afterEach(() => {
 });
 
 describe('parseFfprobeJson', () => {
+  it('handles unusual and malformed frame rates', () => {
+    expect(parseFrameRate('0/0')).toBeNull();
+    expect(parseFrameRate('241/1')).toBe(241);
+    expect(parseFrameRate('broken')).toBeNull();
+    expect(
+      parseFfprobeJson({ streams: [{ codec_type: 'video', r_frame_rate: '60/1' }] }).frameRate,
+    ).toBe(60);
+  });
   it('reads duration, codec, size, and creation time from the video stream', () => {
     const parsed = parseFfprobeJson({
       streams: [
