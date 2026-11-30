@@ -104,7 +104,7 @@ export function videoListQuery(query: VideoQuery): {
       ${sortsByTitle ? `${displayTitle} AS displayTitle,` : ''}
       v.captured_at AS capturedAt,
       ${captureSortKey('v.captured_at')} AS capturedSortKey,
-      v.duration_ms AS durationMs
+      v.duration_ms AS durationMs, v.frame_rate AS frameRate
       ${hasText ? ', fts.rank AS rank' : ''}
     FROM videos v
     ${ftsJoin}
@@ -118,7 +118,7 @@ export function videoListQuery(query: VideoQuery): {
       v.id,
       v.title,
       v.size_bytes AS sizeBytes,
-      v.duration_ms AS durationMs,
+      v.duration_ms AS durationMs, v.frame_rate AS frameRate,
       v.width,
       v.height,
       v.video_codec AS videoCodec,

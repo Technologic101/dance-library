@@ -258,6 +258,24 @@ beforeEach(() => {
 });
 
 describe('App', () => {
+  it('opens the player from the focused list with Enter and restores focus on Escape', async () => {
+    render(<App />);
+    await screen.findByRole('heading', { name: 'lesson-basic.mp4' });
+    const options = screen.getAllByRole('option');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select lesson-basic.mp4' }));
+    let first = options[0]!;
+    await waitFor(() => {
+      first = screen.getAllByRole('option').find((option) => option.hasAttribute('aria-selected'))!;
+      expect(first.getAttribute('aria-selected')).toBe('true');
+    });
+    first.focus();
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(await screen.findByRole('dialog', { name: 'Practice lesson-basic.mp4' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(first));
+  });
+
   it('shows the catalog and technical metadata', async () => {
     const notify = api();
     render(<App />);

@@ -6,6 +6,7 @@ import type {
   CatalogFacets,
   DanceLibraryApi,
   LibrarySummary,
+  PlaylistEntry,
   ScanProgress,
   VideoCounts,
   VideoListItem,
@@ -67,7 +68,11 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<ViewMode>('grid');
   const [editingIds, setEditingIds] = useState<string[] | null>(null);
-  const [playing, setPlaying] = useState<VideoListItem | null>(null);
+  const [playing, setPlaying] = useState<Pick<VideoListItem, 'id' | 'displayTitle'> | null>(null);
+  const [playingPlaylist, setPlayingPlaylist] = useState<{
+    entries: PlaylistEntry[];
+    index: number;
+  } | null>(null);
   const [editorDirty, setEditorDirty] = useState(false);
   const [editNotice, setEditNotice] = useState<{
     message: string;
@@ -543,9 +548,9 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
           <Playlists
             api={api}
             selectedIds={[...selected]}
-            onPlay={(id) => {
-              const item = videos?.find((v) => v.id === id);
-              if (item) setPlaying(item);
+            onPlay={(entry, entries) => {
+              setPlayingPlaylist({ entries, index: entries.indexOf(entry) });
+              setPlaying({ id: entry.videoId, displayTitle: entry.title });
             }}
           />
         </aside>
@@ -749,8 +754,23 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         <Player
           api={api}
           video={playing}
+          playlist={
+            playingPlaylist
+              ? {
+                  ...playingPlaylist,
+                  onChange: (index) => {
+                    const next = playingPlaylist.entries[index];
+                    if (next?.available) {
+                      setPlayingPlaylist({ ...playingPlaylist, index });
+                      setPlaying({ id: next.videoId, displayTitle: next.title });
+                    }
+                  },
+                }
+              : undefined
+          }
           onClose={() => {
             setPlaying(null);
+            setPlayingPlaylist(null);
             queueMicrotask(() =>
               listRef.current?.querySelector<HTMLElement>('[aria-selected=true]')?.focus(),
             );

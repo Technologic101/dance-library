@@ -218,12 +218,15 @@ export function repairSearchIndex(db: Database.Database): void {
 
 /** Reinstalls Phase 3 triggers after legacy search-schema repair. */
 export function installCatalogSearchTriggers(db: Database.Database): void {
+  const bookmarkDocument = hasTable(db, 'bookmarks')
+    ? ` || ' ' || COALESCE((SELECT group_concat(label,' ') FROM bookmarks WHERE video_id=VIDEO_ID AND label IS NOT NULL), '')`
+    : '';
   const documentFor = (
     videoId: string,
   ) => `TRIM(COALESCE((SELECT notes FROM videos WHERE id=${videoId}), '') || ' ' ||
     COALESCE((SELECT event_name FROM videos WHERE id=${videoId}), '') || ' ' ||
     COALESCE((SELECT s.name FROM videos v LEFT JOIN styles s ON s.id=v.style_id WHERE v.id=${videoId}), '') || ' ' ||
-    COALESCE((SELECT group_concat(i.name,' ') FROM video_instructors vi JOIN instructors i ON i.id=vi.instructor_id WHERE vi.video_id=${videoId}), ''))`;
+    COALESCE((SELECT group_concat(i.name,' ') FROM video_instructors vi JOIN instructors i ON i.id=vi.instructor_id WHERE vi.video_id=${videoId}), '')${bookmarkDocument.replace('VIDEO_ID', videoId)})`;
   db.exec(`
     DROP TRIGGER IF EXISTS videos_fts_update;
     DROP TRIGGER IF EXISTS video_instructors_fts_insert;

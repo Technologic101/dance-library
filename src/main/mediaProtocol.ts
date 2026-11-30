@@ -95,9 +95,14 @@ export function createMediaRequestHandler(
       if (parsed) headers.set('Content-Range', `bytes ${start}-${end}/${size}`);
       if (request.method === 'HEAD')
         return new Response(null, { status: parsed ? 206 : 200, headers });
+      if (size === 0) return new Response(null, { status: 200, headers });
       const stream = deps.createReadStream(real, { flags: 'r', start, end });
-      request.signal.addEventListener('abort', () => stream.destroy(), { once: true });
-      stream.on('error', () => stream.destroy());
+      const abort = () => stream.destroy();
+      request.signal.addEventListener('abort', abort, { once: true });
+      stream.once('close', () => request.signal.removeEventListener('abort', abort));
+      // A disappearing drive can fail after headers have been returned. Destroying the stream
+      // reports the body failure to the consumer without rejecting or throwing from this handler.
+      stream.once('error', () => stream.destroy());
       return new Response(Readable.toWeb(stream) as ReadableStream, {
         status: parsed ? 206 : 200,
         headers,

@@ -36,6 +36,7 @@ describe('parseFfprobeJson', () => {
           height: 1080,
           tags: { rotate: '90' },
           side_data_list: [{ rotation: -90 }],
+          avg_frame_rate: '30000/1001',
         },
         { codec_type: 'audio', codec_name: 'aac' },
       ],
@@ -49,6 +50,7 @@ describe('parseFfprobeJson', () => {
       width: 1080,
       height: 1920,
       videoCodec: 'hevc',
+      frameRate: 30000 / 1001,
       metadataCreatedAt: '2024-06-01T15:04:05.000Z',
       error: null,
     });
@@ -106,6 +108,7 @@ describe('probeVideo', () => {
     expect(probed.width).toBe(160);
     expect(probed.height).toBe(120);
     expect(probed.durationMs).toBeGreaterThan(0);
+    expect(probed.frameRate).toBeCloseTo(10);
     expect(probed.metadataCreatedAt).toBe('2024-06-01T15:04:05.000Z');
   });
 });

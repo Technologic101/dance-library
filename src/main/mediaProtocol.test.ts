@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { Readable } from 'node:stream';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { migrate } from './db/migrate';
 import { createMediaRequestHandler, mediaMime, parseRange } from './mediaProtocol';
 
@@ -35,6 +36,8 @@ describe('media protocol', () => {
     ['bytes=2-5', '2345', 'bytes 2-5/10'],
     ['bytes=7-', '789', 'bytes 7-9/10'],
     ['bytes=-3', '789', 'bytes 7-9/10'],
+    ['bytes=0-0', '0', 'bytes 0-0/10'],
+    ['bytes=8-999', '89', 'bytes 8-9/10'],
   ])('serves %s', async (range, body, contentRange) => {
     const { handler } = setup();
     const response = await handler(new Request('dl-media://location/loc', { headers: { range } }));
@@ -62,6 +65,13 @@ describe('media protocol', () => {
       (await handler(new Request('dl-media://location/loc', { headers: { range: 'bytes=99-' } })))
         .status,
     ).toBe(416);
+    expect(
+      (
+        await handler(
+          new Request('dl-media://location/loc', { headers: { range: 'bytes=0-1,4-5' } }),
+        )
+      ).status,
+    ).toBe(416);
     for (const url of [
       'dl-media://location/nope',
       'dl-media://location/../loc',
@@ -70,6 +80,8 @@ describe('media protocol', () => {
       'dl-media://location/loc?q=x',
       'dl-media://location/%252e%252e',
       'dl-media://location/C:%5Csecret',
+      'dl-media://location/%20loc',
+      'dl-media://location/loc#fragment',
     ])
       expect(
         (
@@ -82,6 +94,78 @@ describe('media protocol', () => {
         ).status,
         url,
       ).toBe(404);
+  });
+  it('serves only the exact catalog symlink target, including an outside target', async () => {
+    const { db, file } = setup();
+    const root = path.dirname(file);
+    const outside = path.join(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'dl-media-target-')),
+      'outside.mp4',
+    );
+    dirs.push(path.dirname(outside));
+    fs.writeFileSync(outside, 'outside');
+    const link = path.join(root, 'linked.mp4');
+    try {
+      fs.symlinkSync(outside, link, process.platform === 'win32' ? 'file' : undefined);
+    } catch (error) {
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return;
+      throw error;
+    }
+    db.prepare('UPDATE video_locations SET path=?,path_key=?,filename=? WHERE id=?').run(
+      link,
+      link,
+      'linked.mp4',
+      'loc',
+    );
+    expect(
+      await (await createMediaRequestHandler(db)(new Request('dl-media://location/loc'))).text(),
+    ).toBe('outside');
+  });
+  it('opens read-only and closes the descriptor when aborted', async () => {
+    const { db } = setup();
+    const opened: string[] = [];
+    let close!: () => void;
+    const closed = new Promise<void>((resolve) => (close = resolve));
+    const handler = createMediaRequestHandler(db, {
+      createReadStream(file, options) {
+        opened.push(String(typeof options === 'object' ? options.flags : options));
+        const stream = fs.createReadStream(file, options);
+        stream.once('close', close);
+        return stream;
+      },
+    });
+    const controller = new AbortController();
+    const response = await handler(
+      new Request('dl-media://location/loc', { signal: controller.signal }),
+    );
+    controller.abort();
+    await closed;
+    expect(response.status).toBe(200);
+    expect(opened).toEqual(['r']);
+  });
+  it('contains an injected mid-stream read error', async () => {
+    const { db } = setup();
+    const stream = new Readable({ read() {} }) as fs.ReadStream;
+    const destroy = vi.spyOn(stream, 'destroy');
+    const handler = createMediaRequestHandler(db, { createReadStream: () => stream });
+    const response = await handler(new Request('dl-media://location/loc'));
+    stream.push('01');
+    stream.destroy(new Error('drive unplugged'));
+    await expect(response.text()).rejects.toThrow();
+    expect(destroy).toHaveBeenCalled();
+  });
+  it('serves an empty file and rejects a range on it', async () => {
+    const { db, file } = setup();
+    fs.truncateSync(file, 0);
+    const handler = createMediaRequestHandler(db);
+    const full = await handler(new Request('dl-media://location/loc'));
+    expect(full.status).toBe(200);
+    expect(full.headers.get('content-length')).toBe('0');
+    expect(await full.text()).toBe('');
+    expect(
+      (await handler(new Request('dl-media://location/loc', { headers: { range: 'bytes=0-0' } })))
+        .status,
+    ).toBe(416);
   });
   it('rejects removed and missing locations', async () => {
     const { db, file, handler } = setup();

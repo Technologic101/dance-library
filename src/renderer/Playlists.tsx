@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { DanceLibraryApi, Playlist, PlaylistEntry } from '../shared/api';
 
 export function Playlists({
@@ -8,21 +8,25 @@ export function Playlists({
 }: {
   api: DanceLibraryApi;
   selectedIds: string[];
-  onPlay: (id: string) => void;
+  onPlay: (entry: PlaylistEntry, entries: PlaylistEntry[]) => void;
 }) {
   const [lists, setLists] = useState<Playlist[]>([]),
     [active, setActive] = useState(''),
     [entries, setEntries] = useState<PlaylistEntry[]>([]),
-    [name, setName] = useState('');
-  const reload = () => api.listPlaylists().then(setLists);
-  const reloadEntries = (id = active) =>
-    id ? api.listPlaylistEntries(id).then(setEntries) : Promise.resolve(setEntries([]));
+    [name, setName] = useState(''),
+    [rename, setRename] = useState('');
+  const reload = useCallback(() => api.listPlaylists().then(setLists), [api]);
+  const reloadEntries = useCallback(
+    (id = active) =>
+      id ? api.listPlaylistEntries(id).then(setEntries) : Promise.resolve(setEntries([])),
+    [active, api],
+  );
   useEffect(() => {
     void reload();
-  }, [api]);
+  }, [reload]);
   useEffect(() => {
     void reloadEntries(active);
-  }, [active]);
+  }, [active, reloadEntries]);
   return (
     <section className="playlists" aria-label="Practice playlists">
       <h2>Playlists</h2>
@@ -62,10 +66,58 @@ export function Playlists({
       >
         Add selection
       </button>
+      {active ? (
+        <div>
+          <input
+            aria-label="Rename playlist"
+            value={rename}
+            maxLength={120}
+            placeholder={lists.find((list) => list.id === active)?.name}
+            onChange={(event) => setRename(event.target.value)}
+          />
+          <button
+            disabled={!rename.trim()}
+            onClick={() =>
+              void api.renamePlaylist(active, rename).then(() => {
+                setRename('');
+                return reload();
+              })
+            }
+          >
+            Rename
+          </button>
+          <button
+            onClick={() => {
+              const selected = lists.find((list) => list.id === active);
+              if (
+                selected &&
+                window.confirm(
+                  `Delete playlist “${selected.name}”? Video files will not be deleted.`,
+                )
+              )
+                void api.deletePlaylist(active).then(() => {
+                  setActive('');
+                  setEntries([]);
+                  return reload();
+                });
+            }}
+          >
+            Delete playlist
+          </button>
+        </div>
+      ) : null}
       <ol>
         {entries.map((entry, index) => (
-          <li key={entry.id}>
-            <button disabled={!entry.available} onClick={() => onPlay(entry.videoId)}>
+          <li
+            key={entry.id}
+            onKeyDown={(event) => {
+              if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
+              event.preventDefault();
+              const delta = event.key === 'ArrowUp' ? -1 : 1;
+              void api.movePlaylistEntry(entry.id, delta).then(() => reloadEntries());
+            }}
+          >
+            <button disabled={!entry.available} onClick={() => onPlay(entry, entries)}>
               {entry.title}
             </button>
             <button

@@ -33,6 +33,7 @@ export type ProbeFields = {
   width: number | null;
   height: number | null;
   videoCodec: string | null;
+  frameRate?: number | null;
   metadataCreatedAt: string | null;
   error: string | null;
 };
@@ -467,6 +468,7 @@ async function indexFile(
       width: probed.width,
       height: probed.height,
       videoCodec: probed.videoCodec,
+      frameRate: probed.frameRate ?? null,
       container: extensionOf(filename),
       capturedAt: captured.capturedAt,
       capturedAtSource: captured.source,

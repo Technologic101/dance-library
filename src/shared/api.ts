@@ -108,6 +108,7 @@ export type VideoListItem = {
   width: number | null;
   height: number | null;
   videoCodec: string | null;
+  frameRate?: number | null;
   capturedAt: string | null;
   capturedAtSource: CaptureDateSource | null;
   /** Present when any location is online. Missing when every location is gone. */
@@ -261,7 +262,7 @@ export type AddLibrariesResult = {
 
 export type RemoveLibraryResult = { ok: true } | { ok: false; message: string };
 export type PlaybackSource =
-  | { status: 'ready'; url: string; filename: string; location: string }
+  | { status: 'ready'; url: string; filename: string; location: string; frameRate?: number | null }
   | { status: 'offline'; volumeLabel: string };
 export type Bookmark = {
   id: string;

@@ -1,15 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
-import type { Bookmark, DanceLibraryApi, PlaybackSource, VideoListItem } from '../shared/api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  Bookmark,
+  DanceLibraryApi,
+  PlaybackSource,
+  PlaylistEntry,
+  VideoListItem,
+} from '../shared/api';
 
 const speeds = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2];
 export function Player({
   api,
   video,
   onClose,
+  playlist,
 }: {
   api: DanceLibraryApi;
-  video: VideoListItem;
+  video: Pick<VideoListItem, 'id' | 'displayTitle'>;
   onClose: () => void;
+  playlist?: {
+    entries: PlaylistEntry[];
+    index: number;
+    onChange: (index: number) => void;
+  };
 }) {
   const media = useRef<HTMLVideoElement>(null),
     [source, setSource] = useState<PlaybackSource | null>(null);
@@ -23,6 +35,7 @@ export function Player({
     [label, setLabel] = useState(''),
     [bookmarkFilter, setBookmarkFilter] = useState('');
   const [playError, setPlayError] = useState<string | null>(null);
+  const entry = playlist?.entries[playlist.index];
   useEffect(() => {
     let active = true;
     Promise.all([api.getPlaybackSource(video.id), api.listBookmarks(video.id)]).then(
@@ -37,6 +50,11 @@ export function Player({
       active = false;
     };
   }, [api, video.id]);
+  useEffect(() => {
+    setA(entry?.loopA ?? null);
+    setB(entry?.loopB ?? null);
+    setPlayError(null);
+  }, [entry?.id, entry?.loopA, entry?.loopB]);
   useEffect(() => {
     const v = media.current;
     if (v) {
@@ -60,27 +78,57 @@ export function Player({
         Boolean(target.closest('[role=combobox][aria-expanded=true]')))
     );
   }
-  function changeSpeed(delta: number) {
-    const i = speeds.indexOf(speed),
-      next = speeds[Math.max(0, Math.min(speeds.length - 1, i + delta))]!;
-    setSpeed(next);
-    setStatus(`Speed ${next}x`);
-  }
-  function step(delta: number) {
-    const v = media.current;
-    if (!v) return;
-    v.pause();
-    v.currentTime = Math.max(0, v.currentTime + delta / 30);
-  }
+  const changeSpeed = useCallback(
+    (delta: number) => {
+      const i = speeds.indexOf(speed),
+        next = speeds[Math.max(0, Math.min(speeds.length - 1, i + delta))]!;
+      setSpeed(next);
+      setStatus(`Speed ${next}x`);
+    },
+    [speed],
+  );
+  const step = useCallback(
+    (delta: number) => {
+      const v = media.current;
+      if (!v) return;
+      v.pause();
+      v.currentTime = Math.max(
+        0,
+        v.currentTime +
+          delta / (source?.status === 'ready' && source.frameRate ? source.frameRate : 30),
+      );
+    },
+    [source],
+  );
   function seek(delta: number) {
     const v = media.current;
     if (v) v.currentTime = Math.max(0, v.currentTime + delta);
   }
-  function clearLoop() {
+  const clearLoop = useCallback(() => {
     setA(null);
     setB(null);
     setStatus('Loop cleared');
-  }
+  }, []);
+  const movePlaylist = useCallback(
+    (delta: number) => {
+      if (!playlist) return;
+      let next = playlist.index + delta;
+      while (next >= 0 && next < playlist.entries.length) {
+        if (playlist.entries[next]?.available) {
+          playlist.onChange(next);
+          return;
+        }
+        next += delta;
+      }
+    },
+    [playlist],
+  );
+  const addBookmark = useCallback(async () => {
+    const mark = await api.addBookmark(video.id, media.current?.currentTime ?? 0, label);
+    setBookmarks(await api.listBookmarks(video.id));
+    setLabel('');
+    setStatus(`Bookmark added${mark.label ? `: ${mark.label}` : ''}`);
+  }, [api, label, video.id]);
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (typing(e.target)) return;
@@ -96,7 +144,13 @@ export function Player({
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (k === ' ' || k === 'k') {
+      if (k === 'n') {
+        e.preventDefault();
+        movePlaylist(1);
+      } else if (k === 'p') {
+        e.preventDefault();
+        movePlaylist(-1);
+      } else if (k === ' ' || k === 'k') {
         e.preventDefault();
         const v = media.current;
         if (v) void (v.paused ? v.play() : Promise.resolve(v.pause()));
@@ -134,13 +188,7 @@ export function Player({
     }
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [a, onClose, speed]);
-  async function addBookmark() {
-    const mark = await api.addBookmark(video.id, media.current?.currentTime ?? 0, label);
-    setBookmarks(await api.listBookmarks(video.id));
-    setLabel('');
-    setStatus(`Bookmark added${mark.label ? `: ${mark.label}` : ''}`);
-  }
+  }, [a, addBookmark, changeSpeed, clearLoop, movePlaylist, onClose, speed, step]);
   const filtered = bookmarks.filter(
     (x) => !bookmarkFilter || x.label?.toLowerCase().includes(bookmarkFilter.toLowerCase()),
   );
@@ -168,13 +216,20 @@ export function Player({
           <video
             ref={media}
             controls
+            autoPlay={Boolean(playlist)}
             src={source.url}
             style={{ transform: mirror ? 'scaleX(-1)' : 'none' }}
-            onError={() =>
+            onEnded={() => {
+              if (a == null || b == null) movePlaylist(1);
+            }}
+            onError={(event) => {
+              const code = event.currentTarget.error?.code;
               setPlayError(
-                `Can't play this format in the app (e.g. some HEVC/AVI files). ${source.filename} · ${source.location}`,
-              )
-            }
+                code === 4
+                  ? `Can't play this format in the app (e.g. some HEVC/AVI files). ${source.filename} · ${source.location}`
+                  : `Playback stopped. Check that the video's drive is connected. ${source.filename}`,
+              );
+            }}
           />
           {playError ? <p role="alert">{playError}</p> : null}
         </>
@@ -218,6 +273,35 @@ export function Player({
         <button onClick={clearLoop}>Clear loop</button>
         <button onClick={() => step(-1)}>Previous frame</button>
         <button onClick={() => step(1)}>Next frame</button>
+        {playlist ? (
+          <>
+            <button disabled={playlist.index === 0} onClick={() => movePlaylist(-1)}>
+              Previous entry
+            </button>
+            <button
+              disabled={playlist.index === playlist.entries.length - 1}
+              onClick={() => movePlaylist(1)}
+            >
+              Next entry
+            </button>
+            <button
+              disabled={a == null || b == null || !entry}
+              onClick={() =>
+                entry && a != null && b != null && void api.setPlaylistEntryLoop(entry.id, a, b)
+              }
+            >
+              Save loop to this entry
+            </button>
+            <button
+              disabled={!entry || (entry.loopA == null && entry.loopB == null)}
+              onClick={() =>
+                entry && void api.setPlaylistEntryLoop(entry.id, null, null).then(clearLoop)
+              }
+            >
+              Clear entry loop
+            </button>
+          </>
+        ) : null}
       </div>
       <p aria-live="polite">
         {status}
@@ -242,6 +326,10 @@ export function Player({
           {filtered.map((mark) => (
             <li key={mark.id}>
               <button
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && media.current)
+                    media.current.currentTime = mark.timeSeconds;
+                }}
                 onClick={() => {
                   if (media.current) media.current.currentTime = mark.timeSeconds;
                 }}
@@ -267,7 +355,7 @@ export function Player({
         <summary>Keyboard shortcuts</summary>
         <p>
           Space/K play · J/L or arrows seek · Shift+arrows 1s · ,/. frame · [/] speed · 1 normal · M
-          mirror · A/B loop · Shift+A or \ clear · Ctrl/⌘B bookmark · Escape close
+          mirror · A/B loop · Shift+A or \ clear · Ctrl/⌘B bookmark · N/P playlist · Escape close
         </p>
       </details>
     </section>

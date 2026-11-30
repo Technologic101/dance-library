@@ -36,7 +36,7 @@ export function createPracticeService(db: Database.Database) {
       const id = resolve(videoId);
       const rows = db
         .prepare(
-          `SELECT loc.id,loc.path,loc.filename,loc.presence,lib.label AS volumeLabel
+          `SELECT loc.id,loc.path,loc.filename,loc.presence,lib.label AS volumeLabel,v.frame_rate AS frameRate
            FROM video_locations loc JOIN libraries lib ON lib.id=loc.library_id
            JOIN videos v ON v.id=loc.video_id WHERE loc.video_id=? AND v.excluded=0
            ORDER BY CASE loc.presence WHEN 'present' THEN 0 ELSE 1 END, loc.created_at`,
@@ -47,6 +47,7 @@ export function createPracticeService(db: Database.Database) {
         filename: string;
         presence: string;
         volumeLabel: string;
+        frameRate: number | null;
       }[];
       for (const row of rows) {
         if (row.presence === 'present' && fs.existsSync(row.path))
@@ -55,6 +56,7 @@ export function createPracticeService(db: Database.Database) {
             url: `dl-media://location/${row.id}`,
             filename: row.filename,
             location: row.path,
+            frameRate: row.frameRate,
           };
       }
       return { status: 'offline', volumeLabel: rows[0]?.volumeLabel ?? 'unknown drive' };
