@@ -26,6 +26,7 @@ export function Player({
 }) {
   const media = useRef<HTMLVideoElement>(null),
     dialog = useRef<HTMLElement>(null),
+    bookmarkFilterInput = useRef<HTMLInputElement>(null),
     opener = useRef<HTMLElement | null>(null),
     editButtons = useRef(new Map<string, HTMLButtonElement>()),
     currentVideoId = useRef(video.id),
@@ -192,6 +193,7 @@ export function Player({
       const marks = await api.listBookmarks(id);
       if (currentVideoId.current !== id) return;
       setBookmarks(marks);
+      setError(null);
       setLabel('');
       setStatus(`Bookmark added${mark.label ? `: ${mark.label}` : ''}`);
     } catch (error) {
@@ -421,11 +423,14 @@ export function Player({
                 setSource(refreshed);
                 return;
               }
-              setFormatError(
-                code === 3 || code === 4
-                  ? `Can't play this format in the app (e.g. some HEVC/AVI files). ${source.filename} · ${source.location}`
-                  : `Playback stopped. Check that the video's drive is connected. ${source.filename}`,
-              );
+              if (code === 3 || code === 4)
+                setFormatError(
+                  `Can't play this format in the app (e.g. some HEVC/AVI files). ${source.filename} · ${source.location}`,
+                );
+              else
+                setPlayError(
+                  `Playback stopped. Check that the video's drive is connected. ${source.filename}`,
+                );
             }}
           />
           <div className="seek-control">
@@ -565,7 +570,10 @@ export function Player({
                 b != null &&
                 void api
                   .setPlaylistEntryLoop(entry.id, a, b, speed)
-                  .then(() => playlist.onEntryUpdate?.({ ...entry, loopA: a, loopB: b, speed }))
+                  .then(() => {
+                    if (currentEntryId.current === entry.id) setError(null);
+                    playlist.onEntryUpdate?.({ ...entry, loopA: a, loopB: b, speed });
+                  })
                   .catch(report)
               }
             >
@@ -579,7 +587,10 @@ export function Player({
                   .setPlaylistEntryLoop(entry.id, null, null, null)
                   .then(() => {
                     playlist.onEntryUpdate?.({ ...entry, loopA: null, loopB: null, speed: null });
-                    if (currentEntryId.current === entry.id) clearLoop();
+                    if (currentEntryId.current === entry.id) {
+                      setError(null);
+                      clearLoop();
+                    }
                   })
                   .catch(report)
               }
@@ -603,6 +614,7 @@ export function Player({
         <label>
           Filter bookmarks{' '}
           <input
+            ref={bookmarkFilterInput}
             type="search"
             value={bookmarkFilter}
             onChange={(e) => setBookmarkFilter(e.target.value)}
@@ -622,8 +634,19 @@ export function Player({
                       .then((marks) => {
                         if (currentVideoId.current === id) {
                           setBookmarks(marks);
+                          setError(null);
                           setEditingBookmark(null);
-                          queueMicrotask(() => editButtons.current.get(mark.id)?.focus());
+                          queueMicrotask(() =>
+                            (marks.some(
+                              (item) =>
+                                item.id === mark.id &&
+                                (!bookmarkFilter ||
+                                  item.label?.toLowerCase().includes(bookmarkFilter.toLowerCase())),
+                            )
+                              ? editButtons.current.get(mark.id)
+                              : bookmarkFilterInput.current
+                            )?.focus(),
+                          );
                         }
                       })
                       .catch(report);
@@ -672,8 +695,22 @@ export function Player({
                       .then(() => api.listBookmarks(id))
                       .then((marks) => {
                         if (currentVideoId.current === id) {
+                          const visible = marks.filter(
+                            (item) =>
+                              !bookmarkFilter ||
+                              item.label?.toLowerCase().includes(bookmarkFilter.toLowerCase()),
+                          );
+                          const deletedIndex = filtered.findIndex((item) => item.id === mark.id);
+                          const focusMark = visible[Math.min(deletedIndex, visible.length - 1)];
                           setBookmarks(marks);
+                          setError(null);
                           if (editingBookmark === mark.id) setEditingBookmark(null);
+                          queueMicrotask(() =>
+                            (focusMark
+                              ? editButtons.current.get(focusMark.id)
+                              : bookmarkFilterInput.current
+                            )?.focus(),
+                          );
                         }
                       })
                       .catch(report);
