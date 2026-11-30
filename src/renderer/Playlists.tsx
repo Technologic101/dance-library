@@ -5,10 +5,12 @@ export function Playlists({
   api,
   selectedIds,
   onPlay,
+  refreshToken,
 }: {
   api: DanceLibraryApi;
   selectedIds: string[];
   onPlay: (entry: PlaylistEntry, entries: PlaylistEntry[]) => void;
+  refreshToken?: number;
 }) {
   const [lists, setLists] = useState<Playlist[]>([]),
     [active, setActive] = useState(''),
@@ -45,7 +47,7 @@ export function Playlists({
   }, [reload]);
   useEffect(() => {
     void reloadEntries(active);
-  }, [active, reloadEntries]);
+  }, [active, refreshToken, reloadEntries]);
   const report = (caught: unknown) =>
     setError(caught instanceof Error ? caught.message : String(caught));
   return (

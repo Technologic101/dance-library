@@ -26,7 +26,8 @@ export function Player({
 }) {
   const media = useRef<HTMLVideoElement>(null),
     dialog = useRef<HTMLElement>(null),
-    opener = useRef<HTMLElement | null>(document.activeElement as HTMLElement | null),
+    opener = useRef<HTMLElement | null>(null),
+    currentVideoId = useRef(video.id),
     [source, setSource] = useState<PlaybackSource | null>(null);
   const [speed, setSpeed] = useState(1),
     [pitch, setPitch] = useState(true),
@@ -38,12 +39,22 @@ export function Player({
     [label, setLabel] = useState(''),
     [bookmarkFilter, setBookmarkFilter] = useState('');
   const [playError, setPlayError] = useState<string | null>(null);
+  const [duration, setDuration] = useState(0),
+    [currentTime, setCurrentTime] = useState(0),
+    [volume, setVolume] = useState(1),
+    [muted, setMuted] = useState(false),
+    [editingBookmark, setEditingBookmark] = useState<string | null>(null),
+    [editLabel, setEditLabel] = useState('');
   const entry = playlist?.entries[playlist.index];
+  currentVideoId.current = video.id;
   useEffect(() => {
     let active = true;
     setSource(null);
     setBookmarks([]);
     setPlayError(null);
+    setDuration(0);
+    setCurrentTime(0);
+    setEditingBookmark(null);
     Promise.all([api.getPlaybackSource(video.id), api.listBookmarks(video.id)])
       .then(([s, marks]) => {
         if (active) {
@@ -71,28 +82,35 @@ export function Player({
       v.playbackRate = speed;
       v.preservesPitch = pitch;
     }
-  }, [speed, pitch, source]);
+  }, [speed, pitch, source, entry?.id]);
   useEffect(() => {
     const v = media.current;
     if (!v || a == null || b == null) return;
-    let token = 0;
-    const loop = () => {
+    let token = 0,
+      cancelled = false;
+    const check = () => {
       if (v.currentTime >= b) v.currentTime = a;
+    };
+    const frame = () => {
+      if (cancelled) return;
+      check();
       token =
         'requestVideoFrameCallback' in v
-          ? v.requestVideoFrameCallback(loop)
-          : requestAnimationFrame(loop);
+          ? v.requestVideoFrameCallback(frame)
+          : requestAnimationFrame(frame);
     };
-    v.addEventListener('timeupdate', loop);
-    loop();
+    v.addEventListener('timeupdate', check);
+    frame();
     return () => {
-      v.removeEventListener('timeupdate', loop);
+      cancelled = true;
+      v.removeEventListener('timeupdate', check);
       if ('cancelVideoFrameCallback' in v) v.cancelVideoFrameCallback(token);
       else cancelAnimationFrame(token);
     };
-  }, [a, b, source]);
+  }, [a, b, source, entry?.id]);
   useEffect(() => {
     const node = dialog.current;
+    opener.current ??= document.activeElement as HTMLElement | null;
     const restoreFocus = opener.current;
     const background = node?.parentElement?.querySelectorAll<HTMLElement>(
       ':scope > :not(.player-overlay)',
@@ -107,7 +125,7 @@ export function Player({
   function typing(target: EventTarget | null) {
     return (
       target instanceof Element &&
-      (target.matches('input,textarea,select,[contenteditable=true]') ||
+      (target.matches('input:not([type=range]),textarea,[contenteditable=true]') ||
         Boolean(target.closest('[role=combobox][aria-expanded=true]')))
     );
   }
@@ -157,10 +175,18 @@ export function Player({
     [playlist],
   );
   const addBookmark = useCallback(async () => {
-    const mark = await api.addBookmark(video.id, media.current?.currentTime ?? 0, label);
-    setBookmarks(await api.listBookmarks(video.id));
-    setLabel('');
-    setStatus(`Bookmark added${mark.label ? `: ${mark.label}` : ''}`);
+    const id = video.id;
+    try {
+      const mark = await api.addBookmark(id, media.current?.currentTime ?? 0, label);
+      const marks = await api.listBookmarks(id);
+      if (currentVideoId.current !== id) return;
+      setBookmarks(marks);
+      setLabel('');
+      setStatus(`Bookmark added${mark.label ? `: ${mark.label}` : ''}`);
+    } catch (error) {
+      if (currentVideoId.current === id)
+        setPlayError(error instanceof Error ? error.message : String(error));
+    }
   }, [api, label, video.id]);
   useEffect(() => {
     function key(e: KeyboardEvent) {
@@ -171,6 +197,15 @@ export function Player({
         return;
       }
       if (typing(e.target)) return;
+      if (
+        e.target instanceof HTMLInputElement &&
+        e.target.type === 'range' &&
+        (e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown')
+      )
+        return;
       if ((e.ctrlKey || e.metaKey) && k === 'b') {
         e.preventDefault();
         void addBookmark();
@@ -230,13 +265,24 @@ export function Player({
     (x) => !bookmarkFilter || x.label?.toLowerCase().includes(bookmarkFilter.toLowerCase()),
   );
   const retry = async () => {
+    const id = video.id;
     setPlayError(null);
     setSource(null);
     try {
-      setSource(await api.getPlaybackSource(video.id));
+      const next = await api.getPlaybackSource(id);
+      if (currentVideoId.current === id) setSource(next);
     } catch (error) {
-      setPlayError(error instanceof Error ? error.message : String(error));
+      if (currentVideoId.current === id)
+        setPlayError(error instanceof Error ? error.message : String(error));
     }
+  };
+  const syncTimeline = (v: HTMLVideoElement) => {
+    setDuration(Number.isFinite(v.duration) ? Math.max(0, v.duration) : 0);
+    setCurrentTime(Number.isFinite(v.currentTime) ? Math.max(0, v.currentTime) : 0);
+  };
+  const report = (error: unknown) => {
+    if (currentVideoId.current === video.id)
+      setPlayError(error instanceof Error ? error.message : String(error));
   };
   return (
     <section
@@ -273,8 +319,8 @@ export function Player({
       {source?.status === 'offline' ? (
         <p role="alert">
           {source.labelKind === 'drive'
-            ? `Drive “${source.label}” isn't connected.`
-            : `The library folder “${source.label}” isn't available.`}{' '}
+            ? `The drive for “${source.label}” isn't connected.`
+            : `The file wasn't found in the connected library “${source.label}”.`}{' '}
           Connect it, then <button onClick={() => void retry()}>Retry</button>.
         </p>
       ) : null}
@@ -290,20 +336,28 @@ export function Player({
             src={source.url}
             style={{ transform: mirror ? 'scaleX(-1)' : 'none' }}
             onLoadedMetadata={(event) => {
+              event.currentTarget.playbackRate = speed;
+              event.currentTarget.preservesPitch = pitch;
+              syncTimeline(event.currentTarget);
               if (event.currentTarget.videoWidth === 0)
                 setPlayError(`Can't display this video's format. ${source.filename}`);
               if (a != null) event.currentTarget.currentTime = a;
-              if (playlist) void event.currentTarget.play().catch(() => undefined);
+              if (playlist) void event.currentTarget.play().catch(report);
             }}
+            onDurationChange={(event) => syncTimeline(event.currentTarget)}
+            onTimeUpdate={(event) => syncTimeline(event.currentTarget)}
+            onSeeked={(event) => syncTimeline(event.currentTarget)}
             onEnded={(event) => {
               if (a != null && b != null) {
                 event.currentTarget.currentTime = a;
-                void event.currentTarget.play();
+                void event.currentTarget.play().catch(report);
               } else movePlaylist(1);
             }}
             onError={async (event) => {
+              const id = video.id;
               const code = event.currentTarget.error?.code;
-              const refreshed = await api.getPlaybackSource(video.id).catch(() => null);
+              const refreshed = await api.getPlaybackSource(id).catch(() => null);
+              if (currentVideoId.current !== id) return;
               if (refreshed && refreshed.status !== 'ready') {
                 setSource(refreshed);
                 return;
@@ -315,19 +369,50 @@ export function Player({
               );
             }}
           />
-          <input
-            type="range"
-            aria-label="Playback position"
-            min="0"
-            max={Number.isFinite(media.current?.duration) ? media.current!.duration : 0}
-            defaultValue="0"
-            onChange={(event) => {
-              if (media.current) media.current.currentTime = Number(event.target.value);
-            }}
-          />
-          {playError ? <p role="alert">{playError}</p> : null}
+          <div className="seek-control">
+            <div className="seek-track" aria-hidden="true">
+              {a != null && b != null && duration > 0 ? (
+                <span
+                  className="loop-region"
+                  style={{
+                    left: `${(a / duration) * 100}%`,
+                    width: `${((b - a) / duration) * 100}%`,
+                  }}
+                />
+              ) : null}
+              {a != null && duration > 0 ? (
+                <span
+                  className="loop-marker marker-a"
+                  style={{ left: `${(a / duration) * 100}%` }}
+                />
+              ) : null}
+              {b != null && duration > 0 ? (
+                <span
+                  className="loop-marker marker-b"
+                  style={{ left: `${(b / duration) * 100}%` }}
+                />
+              ) : null}
+            </div>
+            <input
+              type="range"
+              aria-label="Playback position"
+              min="0"
+              max={duration}
+              step="any"
+              value={Math.min(currentTime, duration)}
+              onChange={(event) => {
+                const next = Number(event.target.value);
+                if (media.current) media.current.currentTime = next;
+                setCurrentTime(next);
+              }}
+            />
+            <output aria-label="Playback time">
+              {formatTime(currentTime)} / {formatTime(duration)}
+            </output>
+          </div>
         </>
       ) : null}
+      {playError ? <p role="alert">{playError}</p> : null}
       <div className="player-controls">
         <button
           onClick={() =>
@@ -340,7 +425,13 @@ export function Player({
         </button>
         <label>
           Speed{' '}
-          <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
+          <select
+            value={speed}
+            onChange={(e) => {
+              setSpeed(Number(e.target.value));
+              dialog.current?.focus();
+            }}
+          >
             {speeds.map((x) => (
               <option key={x} value={x}>
                 {x}x
@@ -353,6 +444,33 @@ export function Player({
         </button>
         <button aria-pressed={mirror} onClick={() => setMirror((x) => !x)}>
           Mirror
+        </button>
+        <label>
+          Volume{' '}
+          <input
+            type="range"
+            aria-label="Volume"
+            min="0"
+            max="1"
+            step="0.05"
+            value={volume}
+            onChange={(event) => {
+              const next = Number(event.target.value);
+              setVolume(next);
+              if (media.current) media.current.volume = next;
+            }}
+          />
+        </label>
+        <button
+          aria-pressed={muted}
+          onClick={() => {
+            setMuted((value) => {
+              if (media.current) media.current.muted = !value;
+              return !value;
+            });
+          }}
+        >
+          Mute
         </button>
         <button
           onClick={() => {
@@ -395,6 +513,7 @@ export function Player({
                 void api
                   .setPlaylistEntryLoop(entry.id, a, b, speed)
                   .then(() => playlist.onEntryUpdate?.({ ...entry, loopA: a, loopB: b, speed }))
+                  .catch(report)
               }
             >
               Save loop to this entry
@@ -403,10 +522,13 @@ export function Player({
               disabled={!entry || (entry.loopA == null && entry.loopB == null)}
               onClick={() =>
                 entry &&
-                void api.setPlaylistEntryLoop(entry.id, null, null, null).then(() => {
-                  playlist.onEntryUpdate?.({ ...entry, loopA: null, loopB: null, speed: null });
-                  clearLoop();
-                })
+                void api
+                  .setPlaylistEntryLoop(entry.id, null, null, null)
+                  .then(() => {
+                    playlist.onEntryUpdate?.({ ...entry, loopA: null, loopB: null, speed: null });
+                    clearLoop();
+                  })
+                  .catch(report)
               }
             >
               Clear entry loop
@@ -436,24 +558,63 @@ export function Player({
         <ul>
           {filtered.map((mark) => (
             <li key={mark.id}>
-              <button
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && media.current)
-                    media.current.currentTime = mark.timeSeconds;
-                }}
-                onClick={() => {
-                  if (media.current) media.current.currentTime = mark.timeSeconds;
-                }}
-              >
-                {formatTime(mark.timeSeconds)} {mark.label || 'Untitled'}
-              </button>
+              {editingBookmark === mark.id ? (
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const id = video.id;
+                    void api
+                      .updateBookmark(mark.id, mark.timeSeconds, editLabel)
+                      .then(() => api.listBookmarks(id))
+                      .then((marks) => {
+                        if (currentVideoId.current === id) {
+                          setBookmarks(marks);
+                          setEditingBookmark(null);
+                        }
+                      })
+                      .catch(report);
+                  }}
+                >
+                  <label>
+                    Edit bookmark label{' '}
+                    <input
+                      autoFocus
+                      value={editLabel}
+                      maxLength={200}
+                      onChange={(event) => setEditLabel(event.target.value)}
+                    />
+                  </label>
+                  <button type="submit">Save</button>
+                  <button type="button" onClick={() => setEditingBookmark(null)}>
+                    Cancel
+                  </button>
+                </form>
+              ) : (
+                <button
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && media.current)
+                      media.current.currentTime = mark.timeSeconds;
+                  }}
+                  onClick={() => {
+                    if (media.current) media.current.currentTime = mark.timeSeconds;
+                  }}
+                >
+                  {formatTime(mark.timeSeconds)} {mark.label || 'Untitled'}
+                </button>
+              )}
               <button
                 aria-label={`Delete ${mark.label || 'bookmark'}`}
                 onClick={() =>
-                  void api
-                    .deleteBookmark(mark.id)
-                    .then(() => api.listBookmarks(video.id))
-                    .then(setBookmarks)
+                  void (() => {
+                    const id = video.id;
+                    return api
+                      .deleteBookmark(mark.id)
+                      .then(() => api.listBookmarks(id))
+                      .then((marks) => {
+                        if (currentVideoId.current === id) setBookmarks(marks);
+                      })
+                      .catch(report);
+                  })()
                 }
               >
                 Delete
@@ -461,11 +622,8 @@ export function Player({
               <button
                 aria-label={`Edit ${mark.label || 'bookmark'}`}
                 onClick={() => {
-                  const next = window.prompt('Bookmark label', mark.label ?? '');
-                  if (next == null) return;
-                  void api
-                    .updateBookmark(mark.id, mark.timeSeconds, next)
-                    .then(() => api.listBookmarks(video.id).then(setBookmarks));
+                  setEditingBookmark(mark.id);
+                  setEditLabel(mark.label ?? '');
                 }}
               >
                 Edit

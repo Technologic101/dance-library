@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import type Database from 'better-sqlite3';
+import type { FileHandle } from 'node:fs/promises';
 import { protocol } from 'electron';
 
 const LOCATION_ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
@@ -45,8 +46,11 @@ type LocationRow = { path: string; filename: string };
 export type MediaDeps = {
   lookup: (id: string) => LocationRow | undefined;
   realpath: typeof fs.promises.realpath;
-  stat: typeof fs.promises.stat;
-  createReadStream: typeof fs.createReadStream;
+  open: typeof fs.promises.open;
+  createReadStream: (
+    handle: FileHandle,
+    options: Parameters<FileHandle['createReadStream']>[0],
+  ) => fs.ReadStream;
 };
 
 export function createMediaRequestHandler(
@@ -64,8 +68,8 @@ export function createMediaRequestHandler(
         .get(id) as LocationRow | undefined;
     },
     realpath: fs.promises.realpath,
-    stat: fs.promises.stat,
-    createReadStream: fs.createReadStream,
+    open: fs.promises.open,
+    createReadStream: (handle, options) => handle.createReadStream(options),
     ...overrides,
   };
   return async (request: Request): Promise<Response> => {
@@ -93,16 +97,27 @@ export function createMediaRequestHandler(
     }
     const row = deps.lookup(id);
     if (!row) return safeResponse(404);
+    let handle: FileHandle | undefined;
     try {
       if (request.signal.aborted) return safeResponse(499);
       const real = await deps.realpath(row.path);
-      const info = await deps.stat(real);
       if (request.signal.aborted) return safeResponse(499);
-      if (!info.isFile()) return safeResponse(404);
+      handle = await deps.open(real, 'r');
+      const info = await handle.stat();
+      if (request.signal.aborted) {
+        await handle.close();
+        return safeResponse(499);
+      }
+      if (!info.isFile()) {
+        await handle.close();
+        return safeResponse(404);
+      }
       const size = info.size;
       const parsed = parseRange(request.headers.get('range'), size);
-      if (parsed === 'invalid')
+      if (parsed === 'invalid') {
+        await handle.close();
         return safeResponse(416, { 'Content-Range': `bytes */${size}`, 'Accept-Ranges': 'bytes' });
+      }
       const start = parsed?.start ?? 0;
       const end = parsed?.end ?? Math.max(0, size - 1);
       const length = size === 0 ? 0 : end - start + 1;
@@ -112,10 +127,16 @@ export function createMediaRequestHandler(
         'Content-Length': String(length),
       });
       if (parsed) headers.set('Content-Range', `bytes ${start}-${end}/${size}`);
-      if (request.method === 'HEAD')
+      if (request.method === 'HEAD') {
+        await handle.close();
         return new Response(null, { status: parsed ? 206 : 200, headers });
-      if (size === 0) return new Response(null, { status: 200, headers });
-      const stream = deps.createReadStream(real, { flags: 'r', start, end });
+      }
+      if (size === 0) {
+        await handle.close();
+        return new Response(null, { status: 200, headers });
+      }
+      const stream = deps.createReadStream(handle, { start, end, autoClose: true });
+      handle = undefined;
       const abort = () => stream.destroy();
       request.signal.addEventListener('abort', abort, { once: true });
       stream.once('close', () => request.signal.removeEventListener('abort', abort));
@@ -127,6 +148,7 @@ export function createMediaRequestHandler(
         headers,
       });
     } catch {
+      await handle?.close().catch(() => undefined);
       return safeResponse(404);
     }
   };

@@ -510,7 +510,7 @@ export function createRepository(db: Database.Database) {
           db.prepare(
             `DELETE FROM bookmarks WHERE video_id=? AND EXISTS(
             SELECT 1 FROM bookmarks kept WHERE kept.video_id=? AND kept.time_seconds=bookmarks.time_seconds
-              AND kept.label IS bookmarks.label AND kept.id<>bookmarks.id)`,
+              AND kept.label IS bookmarks.label AND kept.rowid<bookmarks.rowid)`,
           ).run(keepId, keepId);
           db.prepare(`UPDATE playlist_entries SET video_id = ? WHERE video_id = ?`).run(
             keepId,

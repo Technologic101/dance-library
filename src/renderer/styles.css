@@ -34,6 +34,27 @@ button[aria-pressed='true'] {
   border-color: #c4785a;
 }
 
+input,
+select {
+  font: inherit;
+  color: #f4efe9;
+  background: #241d1a;
+  border: 1px solid #5a4d45;
+  border-radius: 6px;
+  padding: 0.38rem 0.5rem;
+}
+
+input:focus-visible,
+select:focus-visible,
+button:focus-visible {
+  outline: 2px solid #e09a73;
+  outline-offset: 2px;
+}
+
+label {
+  color: #d9cec7;
+}
+
 .topbar button {
   background: #8c4a32;
   border-color: #c4785a;
@@ -67,6 +88,48 @@ button[aria-pressed='true'] {
   margin: 1rem auto;
   background: #000;
 }
+.seek-control {
+  position: relative;
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.75rem 0;
+}
+.seek-control input[type='range'] {
+  width: 100%;
+  box-sizing: border-box;
+  padding-inline: 0;
+  background: transparent;
+  z-index: 2;
+}
+.seek-track {
+  position: absolute;
+  left: 0;
+  right: 6.5rem;
+  top: 50%;
+  height: 0.45rem;
+  transform: translateY(-50%);
+  background: #3a312c;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.loop-region {
+  position: absolute;
+  inset-block: 0;
+  background: rgb(196 120 90 / 45%);
+}
+.loop-marker {
+  position: absolute;
+  top: -0.2rem;
+  bottom: -0.2rem;
+  width: 3px;
+  background: #ffd0b8;
+}
+.marker-b {
+  background: #e09a73;
+}
 .bookmarks {
   max-width: 50rem;
 }
@@ -75,9 +138,19 @@ button[aria-pressed='true'] {
   padding: 0;
 }
 .bookmarks li {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) auto auto;
+  align-items: center;
   gap: 0.5rem;
   margin: 0.35rem 0;
+}
+.bookmarks li > form {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.bookmarks li > button:first-child {
+  text-align: left;
 }
 .playlists {
   margin-top: 1.5rem;
@@ -88,7 +161,11 @@ button[aria-pressed='true'] {
   padding-left: 1.5rem;
 }
 .playlists li {
-  margin: 0.4rem 0;
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) auto auto auto;
+  gap: 0.35rem;
+  align-items: center;
+  margin: 0.5rem 0;
 }
 .playlists select,
 .playlists input {

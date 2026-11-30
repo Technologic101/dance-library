@@ -517,6 +517,71 @@ describe('scanLibrary', () => {
     expect(emptyScanSummary().added).toBe(0);
   });
 
+  it('backfills frame_rate_probed once for an unchanged catalog entry', async () => {
+    const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
+    databases.push(db);
+    addLibrary(db, 'D:\\dance');
+    const file = {
+      path: 'D:\\dance\\lesson.mp4',
+      size: 10,
+      mtimeNs: '1',
+      fileId: '1',
+      volumeId: volume,
+      hash: 'abc',
+    };
+    const first = fakeDeps({ directories: ['D:\\dance'], mounts, files: [file] });
+    await scanLibrary(db, 'lib', first.deps, { thumbsDir: tempDir() });
+    const id = (db.prepare(`SELECT id FROM videos`).get() as { id: string }).id;
+    db.prepare(`UPDATE videos SET frame_rate=NULL, frame_rate_probed=0 WHERE id=?`).run(id);
+    const second = fakeDeps({ directories: ['D:\\dance'], mounts, files: [file] });
+    second.thumbs.add(`${id}.jpg`);
+    await scanLibrary(db, 'lib', second.deps, { thumbsDir: tempDir() });
+    expect(second.probes).toEqual([file.path]);
+    expect(db.prepare(`SELECT frame_rate_probed FROM videos WHERE id=?`).get(id)).toEqual({
+      frame_rate_probed: 1,
+    });
+    const third = fakeDeps({ directories: ['D:\\dance'], mounts, files: [file] });
+    third.thumbs.add(`${id}.jpg`);
+    await scanLibrary(db, 'lib', third.deps, { thumbsDir: tempDir() });
+    expect(third.probes).toEqual([]);
+  });
+
+  it('keeps bookmarks when a file is replaced in place', async () => {
+    const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
+    databases.push(db);
+    addLibrary(db, 'D:\\dance');
+    const original = {
+      path: 'D:\\dance\\lesson.mp4',
+      size: 10,
+      mtimeNs: '1',
+      fileId: '1',
+      volumeId: volume,
+      hash: 'old',
+    };
+    await scanLibrary(
+      db,
+      'lib',
+      fakeDeps({ directories: ['D:\\dance'], mounts, files: [original] }).deps,
+      { thumbsDir: tempDir() },
+    );
+    const oldId = (db.prepare(`SELECT id FROM videos`).get() as { id: string }).id;
+    db.prepare(
+      `INSERT INTO bookmarks(id,video_id,time_seconds,label,created_at) VALUES('mark',?,12,'Turn','t')`,
+    ).run(oldId);
+    const replacement = { ...original, size: 20, mtimeNs: '2', hash: 'new' };
+    await scanLibrary(
+      db,
+      'lib',
+      fakeDeps({ directories: ['D:\\dance'], mounts, files: [replacement] }).deps,
+      { thumbsDir: tempDir() },
+    );
+    expect(db.prepare(`SELECT video_id,label FROM bookmarks WHERE id='mark'`).get()).toEqual({
+      video_id: oldId,
+      label: 'Turn',
+    });
+    expect(db.prepare(`SELECT COUNT(*) AS count FROM videos`).get()).toEqual({ count: 2 });
+  });
+
   it('keeps an excluded video hidden when it and another copy are scanned again', async () => {
     const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
     databases.push(db);

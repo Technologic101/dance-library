@@ -7,6 +7,7 @@ import type {
   BulkVideoUpdate,
   CatalogFacets,
   LibrarySummary,
+  PlaylistEntry,
   VideoDetails,
   VideoListItem,
   VideoUpdate,
@@ -258,6 +259,96 @@ beforeEach(() => {
 });
 
 describe('App', () => {
+  it('reloads a saved playlist loop after close and preserves navigation during the save', async () => {
+    let entries: PlaylistEntry[] = [
+      {
+        id: 'entry-1',
+        playlistId: 'playlist-1',
+        position: 0,
+        videoId: 'vid-1',
+        loopA: null,
+        loopB: null,
+        speed: null,
+        title: 'lesson-basic.mp4',
+        available: 1,
+      },
+      {
+        id: 'entry-2',
+        playlistId: 'playlist-1',
+        position: 1,
+        videoId: 'vid-2',
+        loopA: null,
+        loopB: null,
+        speed: null,
+        title: 'social.mov',
+        available: 1,
+      },
+    ];
+    let finishSave!: () => void;
+    const pendingSave = new Promise<void>((resolve) => (finishSave = resolve));
+    api({
+      listPlaylists: async () => [
+        {
+          id: 'playlist-1',
+          name: 'Practice',
+          createdAt: 'x',
+          updatedAt: 'x',
+        },
+      ],
+      listPlaylistEntries: async () => entries,
+      setPlaylistEntryLoop: async (id, loopA, loopB, speed) => {
+        await pendingSave;
+        entries = entries.map((entry) =>
+          entry.id === id ? { ...entry, loopA, loopB, speed } : entry,
+        );
+      },
+    });
+    render(<App />);
+    fireEvent.change(await screen.findByRole('combobox', { name: /Playlist/ }), {
+      target: { value: 'playlist-1' },
+    });
+    const playlists = screen.getByRole('region', { name: 'Practice playlists' });
+    fireEvent.click(await within(playlists).findByRole('button', { name: 'lesson-basic.mp4' }));
+    const media = await waitFor(() => {
+      const element = screen.getByRole('dialog').querySelector<HTMLVideoElement>('video');
+      if (!element) throw new Error('video not ready');
+      return element;
+    });
+    media.currentTime = 2;
+    fireEvent.click(screen.getByRole('button', { name: 'Set A' }));
+    media.currentTime = 4;
+    fireEvent.click(screen.getByRole('button', { name: 'Set B' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save loop to this entry' }));
+    fireEvent.keyDown(window, { key: 'n' });
+    expect(screen.getByRole('dialog').getAttribute('aria-label')).toBe('Practice social.mov');
+    finishSave();
+    await waitFor(() => expect(entries[0]).toMatchObject({ loopA: 2, loopB: 4 }));
+    expect(screen.getByRole('dialog').getAttribute('aria-label')).toBe('Practice social.mov');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(within(playlists).getByRole('button', { name: 'lesson-basic.mp4' }));
+    expect(
+      (await screen.findByRole('button', { name: 'Clear entry loop' })).hasAttribute('disabled'),
+    ).toBe(false);
+    expect(screen.getByText(/A 2.00s.*B 4.00s/)).toBeTruthy();
+  });
+
+  it('keeps repeated ArrowDown navigation and does not hijack Enter on a button', async () => {
+    render(<App />);
+    await screen.findByRole('heading', { name: 'lesson-basic.mp4' });
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    fireEvent.keyDown(window, { key: 'ArrowDown', repeat: true });
+    const selected = screen
+      .getAllByRole('option')
+      .filter((option) => option.getAttribute('aria-selected') === 'true');
+    expect(selected).toHaveLength(1);
+    expect(selected[0]?.textContent).toContain('gone.mp4');
+    const grid = screen.getByRole('button', { name: 'Grid' });
+    grid.focus();
+    fireEvent.keyDown(grid, { key: 'Enter' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('opens the player from the focused list with Enter and restores focus on Escape', async () => {
     render(<App />);
     await screen.findByRole('heading', { name: 'lesson-basic.mp4' });

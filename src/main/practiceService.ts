@@ -29,7 +29,8 @@ export function createPracticeService(db: Database.Database) {
       const rows = db
         .prepare(
           `SELECT loc.id,loc.path,loc.filename,loc.presence,lib.label AS libraryLabel,
-             NULLIF(loc.volume_id,'') AS driveLabel,v.frame_rate AS frameRate
+             lib.availability AS libraryAvailability,
+             v.frame_rate AS frameRate
            FROM video_locations loc JOIN libraries lib ON lib.id=loc.library_id
            JOIN videos v ON v.id=loc.video_id WHERE loc.video_id=? AND v.excluded=0
            ORDER BY CASE loc.presence WHEN 'present' THEN 0 ELSE 1 END, loc.created_at`,
@@ -40,7 +41,7 @@ export function createPracticeService(db: Database.Database) {
         filename: string;
         presence: string;
         libraryLabel: string;
-        driveLabel: string | null;
+        libraryAvailability: string;
         frameRate: number | null;
       }[];
       for (const row of rows) {
@@ -60,13 +61,13 @@ export function createPracticeService(db: Database.Database) {
           };
       }
       const row = rows[0];
-      return row?.driveLabel
-        ? { status: 'offline', label: row.driveLabel, labelKind: 'drive' }
-        : {
-            status: 'offline',
-            label: row?.libraryLabel ?? 'unknown library',
-            labelKind: 'library',
-          };
+      if (row?.libraryAvailability === 'offline')
+        return { status: 'offline', label: row.libraryLabel, labelKind: 'drive' };
+      return {
+        status: 'offline',
+        label: row?.libraryLabel ?? 'unknown library',
+        labelKind: 'library',
+      };
     },
     listBookmarks,
     addBookmark(videoId: string, timeSeconds: number, label: string | null) {

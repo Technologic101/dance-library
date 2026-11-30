@@ -27,6 +27,13 @@ function api(
       label,
       createdAt: '2025-01-01T00:00:00.000Z',
     })),
+    updateBookmark: vi.fn(async (id, timeSeconds, label) => ({
+      id,
+      videoId: 'video-1',
+      timeSeconds,
+      label,
+      createdAt: 'x',
+    })),
     deleteBookmark: vi.fn(async () => undefined),
     setPlaylistEntryLoop: vi.fn(async () => undefined),
   } as unknown as DanceLibraryApi;
@@ -93,6 +100,79 @@ describe('practice player interactions', () => {
     expect(screen.getByText(/Loop cleared/)).toBeInTheDocument();
   });
 
+  it('clears B when A moves to or past it and restarts an active loop on ended', async () => {
+    const media = await renderPlayer();
+    media.currentTime = 5;
+    fireEvent.click(screen.getByRole('button', { name: 'Set A' }));
+    media.currentTime = 8;
+    fireEvent.click(screen.getByRole('button', { name: 'Set B' }));
+    media.currentTime = 8;
+    fireEvent.click(screen.getByRole('button', { name: 'Set A' }));
+    expect(screen.getByText(/A 8.00s/)).toBeInTheDocument();
+    expect(screen.queryByText(/B 8.00s/)).not.toBeInTheDocument();
+    media.currentTime = 10;
+    fireEvent.click(screen.getByRole('button', { name: 'Set B' }));
+    media.currentTime = 10;
+    fireEvent.ended(media);
+    expect(media.currentTime).toBe(8);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+  });
+
+  it('cancels the only frame loop when cleared or B changes', async () => {
+    const callbacks = new Map<number, () => void>();
+    let next = 0;
+    Object.defineProperties(HTMLVideoElement.prototype, {
+      requestVideoFrameCallback: {
+        configurable: true,
+        value: vi.fn((callback: () => void) => {
+          callbacks.set(++next, callback);
+          return next;
+        }),
+      },
+      cancelVideoFrameCallback: {
+        configurable: true,
+        value: vi.fn((id: number) => callbacks.delete(id)),
+      },
+    });
+    const media = await renderPlayer();
+    media.currentTime = 5;
+    fireEvent.click(screen.getByRole('button', { name: 'Set A' }));
+    media.currentTime = 8;
+    fireEvent.click(screen.getByRole('button', { name: 'Set B' }));
+    for (let index = 0; index < 20; index += 1) fireEvent.timeUpdate(media);
+    expect(callbacks).toHaveLength(1);
+    const oldFrames = [...callbacks.values()];
+    fireEvent.click(screen.getByRole('button', { name: 'Clear loop' }));
+    media.currentTime = 9;
+    oldFrames.forEach((callback) => callback());
+    expect(media.currentTime).toBe(9);
+    cleanup();
+    delete (HTMLVideoElement.prototype as Partial<HTMLVideoElement>).requestVideoFrameCallback;
+    delete (HTMLVideoElement.prototype as Partial<HTMLVideoElement>).cancelVideoFrameCallback;
+  });
+
+  it('controls the full timeline and displays loop markers', async () => {
+    const media = await renderPlayer();
+    Object.defineProperty(media, 'duration', { configurable: true, value: 120 });
+    media.currentTime = 30;
+    fireEvent.loadedMetadata(media);
+    const seek = screen.getByRole('slider', { name: 'Playback position' });
+    expect(seek).toHaveAttribute('max', '120');
+    expect(seek).toHaveValue('30');
+    media.currentTime = 45;
+    fireEvent.timeUpdate(media);
+    expect(seek).toHaveValue('45');
+    fireEvent.change(seek, { target: { value: '60' } });
+    expect(media.currentTime).toBe(60);
+    media.currentTime = 24;
+    fireEvent.click(screen.getByRole('button', { name: 'Set A' }));
+    media.currentTime = 72;
+    fireEvent.click(screen.getByRole('button', { name: 'Set B' }));
+    expect(document.querySelector('.marker-a')).toHaveStyle({ left: '20%' });
+    expect(document.querySelector('.marker-b')).toHaveStyle({ left: '60%' });
+    expect(document.querySelector('.loop-region')).toHaveStyle({ left: '20%', width: '40%' });
+  });
+
   it('pauses then steps by indexed fps and by the 1/30 fallback', async () => {
     let media = await renderPlayer();
     media.currentTime = 1;
@@ -128,6 +208,22 @@ describe('practice player interactions', () => {
     );
   });
 
+  it('keeps shortcuts active after range and speed controls, but not in label text', async () => {
+    const media = await renderPlayer();
+    const seek = screen.getByRole('slider', { name: 'Playback position' });
+    fireEvent.keyDown(seek, { key: 'm' });
+    expect(screen.getByRole('button', { name: 'Mirror' })).toHaveAttribute('aria-pressed', 'true');
+    const speed = screen.getByRole('combobox', { name: /Speed/ });
+    fireEvent.change(speed, { target: { value: '0.5' } });
+    expect(document.activeElement).toBe(screen.getByRole('dialog'));
+    fireEvent.keyDown(window, { key: ' ' });
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+    const labelInput = screen.getByLabelText('Label');
+    fireEvent.keyDown(labelInput, { key: 'a' });
+    expect(screen.queryByText(/A 0.00s/)).not.toBeInTheDocument();
+    expect(media.playbackRate).toBe(0.5);
+  });
+
   it('seeks when a bookmark is clicked or activated with Enter', async () => {
     const mockApi = api();
     vi.mocked(mockApi.listBookmarks).mockResolvedValue([
@@ -140,6 +236,21 @@ describe('practice player interactions', () => {
     media.currentTime = 0;
     fireEvent.click(mark);
     expect(media.currentTime).toBe(9);
+  });
+
+  it('edits a bookmark inline without prompt', async () => {
+    const mockApi = api();
+    vi.mocked(mockApi.listBookmarks)
+      .mockResolvedValueOnce([
+        { id: 'b', videoId: 'video-1', timeSeconds: 9, label: 'Turn', createdAt: 'x' },
+      ])
+      .mockResolvedValue([]);
+    await renderPlayer(mockApi);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Turn' }));
+    const input = screen.getByRole('textbox', { name: 'Edit bookmark label' });
+    fireEvent.change(input, { target: { value: 'Spin' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mockApi.updateBookmark).toHaveBeenCalledWith('b', 9, 'Spin'));
   });
 
   it('applies playlist segments and navigates with ended, N, and P', async () => {
@@ -185,6 +296,58 @@ describe('practice player interactions', () => {
     expect(changed).toHaveBeenCalledWith(0);
   });
 
+  it('reapplies speed and pitch for consecutive entries of the same video', async () => {
+    const entries: PlaylistEntry[] = [
+      {
+        id: 'e1',
+        playlistId: 'p',
+        position: 0,
+        videoId: 'video-1',
+        loopA: 1,
+        loopB: 2,
+        speed: 0.5,
+        title: 'First segment',
+        available: 1,
+      },
+      {
+        id: 'e2',
+        playlistId: 'p',
+        position: 1,
+        videoId: 'video-1',
+        loopA: 3,
+        loopB: 4,
+        speed: 0.5,
+        title: 'Second segment',
+        available: 1,
+      },
+    ];
+    const props = { entries, onChange: vi.fn() };
+    const view = render(
+      <Player api={api()} video={video} onClose={vi.fn()} playlist={{ ...props, index: 0 }} />,
+    );
+    let media = await waitFor(() => {
+      const element = view.container.querySelector('video');
+      if (!element) throw new Error('video not loaded');
+      return element;
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Keep pitch' }));
+    fireEvent.loadedMetadata(media);
+    expect(media.playbackRate).toBe(0.5);
+    expect(media.preservesPitch).toBe(false);
+    view.rerender(
+      <Player api={api()} video={video} onClose={vi.fn()} playlist={{ ...props, index: 1 }} />,
+    );
+    media = await waitFor(() => {
+      const element = view.container.querySelector('video');
+      if (!element) throw new Error('video not loaded');
+      return element;
+    });
+    fireEvent.loadedMetadata(media);
+    expect(media.currentTime).toBe(3);
+    expect(media.playbackRate).toBe(0.5);
+    expect(media.preservesPitch).toBe(false);
+  });
+
   it('shows offline volume and unsupported-format messages', async () => {
     render(
       <Player
@@ -193,7 +356,7 @@ describe('practice player interactions', () => {
         onClose={vi.fn()}
       />,
     );
-    expect(await screen.findByText(/Drive “Archive SSD” isn't connected/)).toBeInTheDocument();
+    expect(await screen.findByText(/drive for “Archive SSD” isn't connected/)).toBeInTheDocument();
     cleanup();
     const media = await renderPlayer();
     Object.defineProperty(media, 'error', { configurable: true, value: { code: 4 } });
@@ -201,5 +364,41 @@ describe('practice player interactions', () => {
     expect(
       await screen.findByText(/Can't play this format.*basic\.mp4.*\/Dance\/basic\.mp4/),
     ).toBeInTheDocument();
+  });
+
+  it('classifies decode, missing-source, zero-width, and initial load failures', async () => {
+    let mockApi = api();
+    let media = await renderPlayer(mockApi);
+    Object.defineProperty(media, 'error', { configurable: true, value: { code: 3 } });
+    fireEvent.error(media);
+    expect(await screen.findByText(/Can't play this format/)).toBeInTheDocument();
+    cleanup();
+
+    mockApi = api();
+    vi.mocked(mockApi.getPlaybackSource)
+      .mockResolvedValueOnce({
+        status: 'ready',
+        url: 'dl-media://location/x',
+        filename: 'x.mp4',
+        location: '/x.mp4',
+        frameRate: null,
+      })
+      .mockResolvedValueOnce({ status: 'offline', label: 'USB library', labelKind: 'library' });
+    media = await renderPlayer(mockApi);
+    Object.defineProperty(media, 'error', { configurable: true, value: { code: 4 } });
+    fireEvent.error(media);
+    expect(await screen.findByText(/file wasn't found.*USB library/i)).toBeInTheDocument();
+    cleanup();
+
+    media = await renderPlayer();
+    Object.defineProperty(media, 'videoWidth', { configurable: true, value: 0 });
+    fireEvent.loadedMetadata(media);
+    expect(await screen.findByText(/Can't display this video's format/)).toBeInTheDocument();
+    cleanup();
+
+    mockApi = api();
+    vi.mocked(mockApi.getPlaybackSource).mockRejectedValue(new Error('source lookup failed'));
+    render(<Player api={mockApi} video={video} onClose={vi.fn()} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('source lookup failed');
   });
 });

@@ -73,6 +73,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     entries: PlaylistEntry[];
     index: number;
   } | null>(null);
+  const [playlistRefresh, setPlaylistRefresh] = useState(0);
   const [editorDirty, setEditorDirty] = useState(false);
   const [editNotice, setEditNotice] = useState<{
     message: string;
@@ -175,12 +176,12 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
       }
       if (editingIdsRef.current || (target instanceof Element && target.closest('.detail-panel')))
         return;
-      if (event.repeat) return;
       if (
         target instanceof Element &&
         target.matches('input, textarea, select, [contenteditable=true]')
       )
         return;
+      if (event.repeat && ['e', 'f', 'p', 'enter'].includes(event.key.toLowerCase())) return;
       const currentVideos = videosRef.current;
       const currentSelected = selectedRef.current;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a' && currentVideos) {
@@ -552,6 +553,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
           <Playlists
             api={api}
             selectedIds={[...selected]}
+            refreshToken={playlistRefresh}
             onPlay={(entry, entries) => {
               setPlayingPlaylist({ entries, index: entries.indexOf(entry) });
               setPlaying({ id: entry.videoId, displayTitle: entry.title });
@@ -763,28 +765,33 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
               ? {
                   ...playingPlaylist,
                   onChange: (index) => {
-                    const next = playingPlaylist.entries[index];
-                    if (next?.available) {
-                      setPlayingPlaylist({ ...playingPlaylist, index });
+                    setPlayingPlaylist((current) => {
+                      const next = current?.entries[index];
+                      if (!current || !next?.available) return current;
                       setPlaying({ id: next.videoId, displayTitle: next.title });
-                    }
+                      return { ...current, index };
+                    });
                   },
-                  onEntryUpdate: (updated) =>
-                    setPlayingPlaylist({
-                      ...playingPlaylist,
-                      entries: playingPlaylist.entries.map((entry) =>
-                        entry.id === updated.id ? updated : entry,
-                      ),
-                    }),
+                  onEntryUpdate: (updated) => {
+                    setPlayingPlaylist((current) =>
+                      current
+                        ? {
+                            ...current,
+                            entries: current.entries.map((entry) =>
+                              entry.id === updated.id ? updated : entry,
+                            ),
+                          }
+                        : current,
+                    );
+                    setPlaylistRefresh((value) => value + 1);
+                  },
                 }
               : undefined
           }
           onClose={() => {
             setPlaying(null);
             setPlayingPlaylist(null);
-            queueMicrotask(() =>
-              listRef.current?.querySelector<HTMLElement>('[aria-selected=true]')?.focus(),
-            );
+            setPlaylistRefresh((value) => value + 1);
           }}
         />
       ) : null}

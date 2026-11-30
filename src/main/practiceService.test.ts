@@ -45,13 +45,20 @@ describe('practice service', () => {
     expect(s.listBookmarks('keep')).toHaveLength(1);
   });
   it('falls back to offline and manages playlist order', async () => {
-    const { file, s } = setup();
+    const { db, file, s } = setup();
     expect(await s.getPlaybackSource('keep')).toMatchObject({ status: 'ready' });
     fs.unlinkSync(file);
+    db.prepare("UPDATE video_locations SET volume_id='uuid:9F3C-DEAD-BEEF'").run();
     expect(await s.getPlaybackSource('keep')).toEqual({
       status: 'offline',
       label: 'USB',
       labelKind: 'library',
+    });
+    db.prepare("UPDATE libraries SET availability='offline'").run();
+    expect(await s.getPlaybackSource('keep')).toEqual({
+      status: 'offline',
+      label: 'USB',
+      labelKind: 'drive',
     });
     const p = s.createPlaylist('Practice');
     s.addPlaylistEntries(p.id, ['keep', 'drop']);
@@ -69,6 +76,22 @@ describe('practice service', () => {
     createRepository(db).mergeVideos('keep', ['drop'], 'now');
     expect(s.listBookmarks('drop')[0]?.id).toBe(mark.id);
     expect((s.listPlaylistEntries(p.id)[0] as { videoId: string }).videoId).toBe('keep');
+  });
+  it('keeps one deterministic copy of identical bookmarks when videos merge', () => {
+    const { db, s } = setup();
+    s.addBookmark('keep', 1, 'Twin');
+    s.addBookmark('drop', 1, 'Twin');
+    s.addBookmark('keep', 2, null);
+    s.addBookmark('drop', 2, null);
+    s.addBookmark('keep', 3, 'Distinct A');
+    s.addBookmark('drop', 3, 'Distinct B');
+    createRepository(db).mergeVideos('keep', ['drop'], 'now');
+    expect(s.listBookmarks('keep').map(({ timeSeconds, label }) => [timeSeconds, label])).toEqual([
+      [1, 'Twin'],
+      [2, null],
+      [3, 'Distinct A'],
+      [3, 'Distinct B'],
+    ]);
   });
   it('keeps full metadata searchable through bookmark changes and merges', () => {
     const { db, s } = setup();
@@ -105,6 +128,16 @@ describe('practice service', () => {
     s.removePlaylistEntry(rows[1]!.id);
     rows = s.listPlaylistEntries(p.id) as PlaylistEntry[];
     expect(rows.map((x) => x.position)).toEqual([0, 1]);
+  });
+  it('marks excluded and offline playlist entries unavailable', () => {
+    const { db, s } = setup();
+    const p = s.createPlaylist('Availability');
+    s.addPlaylistEntries(p.id, ['keep', 'drop']);
+    db.prepare(`UPDATE videos SET excluded=1 WHERE id='keep'`).run();
+    db.prepare(`UPDATE video_locations SET presence='missing' WHERE video_id='drop'`).run();
+    expect(
+      (s.listPlaylistEntries(p.id) as PlaylistEntry[]).map((entry) => entry.available),
+    ).toEqual([0, 0]);
   });
   it('retains bookmarked and playlist videos while folders are removed and re-added', () => {
     const { db, s } = setup();

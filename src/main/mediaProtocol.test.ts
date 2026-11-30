@@ -97,7 +97,7 @@ describe('media protocol', () => {
         url,
       ).toBe(404);
   });
-  it('serves only the exact catalog symlink target, including an outside target', async () => {
+  it('serves only the exact catalog symlink target, including an outside target', async (context) => {
     const { db, file } = setup();
     const root = path.dirname(file);
     const outside = path.join(
@@ -110,7 +110,10 @@ describe('media protocol', () => {
     try {
       fs.symlinkSync(outside, link, process.platform === 'win32' ? 'file' : undefined);
     } catch (error) {
-      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return;
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
+        context.skip('Windows user lacks symlink permission');
+        return;
+      }
       throw error;
     }
     db.prepare('UPDATE video_locations SET path=?,path_key=?,filename=? WHERE id=?').run(
@@ -129,9 +132,9 @@ describe('media protocol', () => {
     let close!: () => void;
     const closed = new Promise<void>((resolve) => (close = resolve));
     const handler = createMediaRequestHandler(db, {
-      createReadStream(file, options) {
-        opened.push(String(typeof options === 'object' ? options.flags : options));
-        const stream = fs.createReadStream(file, options);
+      createReadStream(handle, options) {
+        opened.push('r');
+        const stream = handle.createReadStream(options);
         stream.once('close', close);
         return stream;
       },
@@ -150,8 +153,8 @@ describe('media protocol', () => {
     let close!: () => void;
     const closed = new Promise<void>((resolve) => (close = resolve));
     const handler = createMediaRequestHandler(db, {
-      createReadStream(file, options) {
-        const stream = fs.createReadStream(file, options);
+      createReadStream(handle, options) {
+        const stream = handle.createReadStream(options);
         stream.once('close', close);
         return stream;
       },
@@ -164,7 +167,12 @@ describe('media protocol', () => {
     const { db } = setup();
     const stream = new Readable({ read() {} }) as fs.ReadStream;
     const destroy = vi.spyOn(stream, 'destroy');
-    const handler = createMediaRequestHandler(db, { createReadStream: () => stream });
+    const handler = createMediaRequestHandler(db, {
+      createReadStream: (handle) => {
+        stream.once('close', () => void handle.close());
+        return stream;
+      },
+    });
     const response = await handler(new Request('dl-media://location/loc'));
     stream.push('01');
     stream.destroy(new Error('drive unplugged'));
