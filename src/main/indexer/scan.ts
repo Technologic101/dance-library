@@ -408,6 +408,15 @@ async function indexFile(
   }
 
   const boundVideo = location ? repo.getVideo(location.videoId) : currentVideo;
+  if (hashError && location && boundVideo) {
+    // A failed read says nothing about the file's new identity. Keep the last
+    // confirmed location fingerprint and every video field so the changed file
+    // must be hashed again on the next scan, even if another linked location
+    // clears this transient error in the meantime.
+    repo.noteError(boundVideo.id, hashError, deps.now());
+    input.seen.add(location.id);
+    return changedLocation(location, input.filePath, input.libraryId) ? 'updated' : 'unchanged';
+  }
   const hashChanged = Boolean(
     contentHash && boundVideo?.contentHash && boundVideo.contentHash !== contentHash,
   );
@@ -879,6 +888,7 @@ function canSkipProbe(
   stat: IndexedStat,
   deps: ScanDeps,
 ): boolean {
+  if (location.presence !== 'present') return false;
   if (location.sizeBytes !== stat.size || location.mtimeNs !== stat.mtimeNs) return false;
   if (!video.contentHash || video.metadataError) return false;
   if (!video.fullHash && !deps.hashCoversFile(location.sizeBytes ?? stat.size)) return false;

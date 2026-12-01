@@ -353,6 +353,102 @@ describe('Google Photos Takeout import and consolidation', () => {
     });
   });
 
+  it('matches Takeout-replaced punctuation in truncated and shortened titles', async () => {
+    const root = fixture();
+    const takeout = path.join(root, 'takeout');
+    const originalAmpersand = `Ana & Luis ${'a'.repeat(30)}.mp4`;
+    const videoAmpersand = originalAmpersand.replace('&', '_');
+    const originalApostrophe = `Dancer's ${'b'.repeat(55)}.mp4`;
+    const videoApostrophe = `${originalApostrophe.replace("'", '_').slice(0, 46)}.mp4`;
+    write(path.join(takeout, videoAmpersand), 'ampersand');
+    write(path.join(takeout, videoApostrophe), 'apostrophe');
+    write(
+      path.join(takeout, `${`${videoAmpersand}.supplemental-metadata`.slice(0, 46)}.json`),
+      JSON.stringify({
+        title: originalAmpersand,
+        photoTakenTime: { timestamp: '1704164645' },
+      }),
+    );
+    write(
+      path.join(takeout, `${`${videoApostrophe}.supplemental-metadata`.slice(0, 46)}.json`),
+      JSON.stringify({
+        title: originalApostrophe,
+        photoTakenTime: { timestamp: '1704251045' },
+      }),
+    );
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const service = createLibraryService(db, path.join(root, 'thumbs'), deps());
+
+    const result = await service.importTakeout(takeout);
+
+    expect(result.sidecarsRead).toBe(2);
+    const rows = db
+      .prepare(
+        `SELECT vl.filename, v.captured_at AS date
+         FROM video_locations vl JOIN videos v ON v.id = vl.video_id`,
+      )
+      .all() as { filename: string; date: string }[];
+    expect(Object.fromEntries(rows.map((row) => [row.filename, row.date]))).toMatchObject({
+      [videoAmpersand]: '2024-01-02T03:04:05.000Z',
+      [videoApostrophe]: '2024-01-03T03:04:05.000Z',
+    });
+  });
+
+  it('prefers an original over its edited sibling for an untitled truncated sidecar', async () => {
+    const root = fixture();
+    const takeout = path.join(root, 'takeout');
+    const stem = 'o'.repeat(47);
+    write(path.join(takeout, `${stem}.mp4`), 'original');
+    write(path.join(takeout, `${stem}-edited.mp4`), 'edited');
+    write(
+      path.join(takeout, `${stem.slice(0, 46)}.json`),
+      JSON.stringify({ photoTakenTime: { timestamp: '1704164645' } }),
+    );
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const service = createLibraryService(db, path.join(root, 'thumbs'), deps());
+
+    const result = await service.importTakeout(takeout);
+
+    expect(result.sidecarsRead).toBe(2);
+    const rows = db
+      .prepare(
+        `SELECT vl.filename, v.captured_at AS date
+         FROM video_locations vl JOIN videos v ON v.id = vl.video_id`,
+      )
+      .all() as { filename: string; date: string }[];
+    expect(rows.map((row) => row.date)).toEqual([
+      '2024-01-02T03:04:05.000Z',
+      '2024-01-02T03:04:05.000Z',
+    ]);
+  });
+
+  it('does not match a longer video to a shorter titled stem', async () => {
+    const root = fixture();
+    const takeout = path.join(root, 'takeout');
+    const titleStem = 'q'.repeat(46);
+    const video = `${titleStem}x.mp4`;
+    write(path.join(takeout, video), 'unrelated');
+    write(
+      path.join(takeout, `${titleStem}.json`),
+      JSON.stringify({
+        title: `${titleStem}.mp4`,
+        photoTakenTime: { timestamp: '1704164645' },
+      }),
+    );
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const service = createLibraryService(db, path.join(root, 'thumbs'), deps());
+
+    const result = await service.importTakeout(takeout);
+
+    expect(result.sidecarsRead).toBe(0);
+    expect(db.prepare(`SELECT captured_at_source AS source FROM videos`).get()).toEqual({
+      source: 'file_time',
+    });
+  });
+
   it("does not give an absent duplicate's titled sidecar to the original", async () => {
     const root = fixture();
     const takeout = path.join(root, 'takeout');
@@ -873,6 +969,43 @@ describe('Google Photos Takeout import and consolidation', () => {
         db.prepare(`SELECT captured_at AS date, captured_at_source AS source FROM videos`).get(),
       ).toEqual({ date: '2019-01-02T00:00:00.000Z', source: 'file_time' });
     }
+  });
+
+  it('re-ranks a drive date when a missing location returns unchanged', async () => {
+    const root = fixture();
+    const drive = path.join(root, 'drive');
+    const takeout = path.join(root, 'takeout');
+    write(path.join(drive, 'drive.mp4'), 'same');
+    write(path.join(takeout, 'export.mp4'), 'same');
+    write(
+      path.join(takeout, 'export.mp4.json'),
+      JSON.stringify({ creationTime: { timestamp: '1704164645' } }),
+    );
+    const custom = deps();
+    const baseStat = custom.stat;
+    custom.stat = async (file) => ({
+      ...(await baseStat(file)),
+      mtime: new Date(file.includes(`${path.sep}drive${path.sep}`) ? '2019-01-02' : '2026-01-02'),
+    });
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const service = createLibraryService(db, path.join(root, 'thumbs'), custom);
+    await service.addPaths([drive]);
+    await service.importTakeout(takeout);
+    db.prepare(
+      `UPDATE video_locations SET presence = 'missing'
+       WHERE library_id = (SELECT id FROM libraries WHERE source_kind = 'folder')`,
+    ).run();
+    await service.importTakeout(takeout);
+    expect(db.prepare(`SELECT captured_at AS date FROM videos`).get()).toEqual({
+      date: '2024-01-02T03:04:05.000Z',
+    });
+
+    await service.scanAll();
+
+    expect(
+      db.prepare(`SELECT captured_at AS date, captured_at_source AS source FROM videos`).get(),
+    ).toEqual({ date: '2019-01-02T00:00:00.000Z', source: 'file_time' });
   });
 
   it('accepts a corrected file time when rescanning the supplying location', async () => {

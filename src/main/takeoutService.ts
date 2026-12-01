@@ -332,8 +332,24 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
         if (preferred !== proposal) continue;
       }
       if (tiedForSidecar) {
-        ambiguousVideos.add(proposal.video);
-        continue;
+        const tied = proposals.filter(
+          (other) =>
+            other.sidecar === proposal.sidecar &&
+            other.score === proposal.score &&
+            !usedVideos.has(other.video),
+        );
+        const original = tied.find((candidate) =>
+          tied.some(
+            (other) =>
+              editedSiblingName(path.basename(other.video)) === path.basename(candidate.video),
+          ),
+        );
+        if (original) {
+          if (proposal !== original) continue;
+        } else {
+          ambiguousVideos.add(proposal.video);
+          continue;
+        }
       }
       result.set(proposal.video, proposal.sidecar);
       usedVideos.add(proposal.video);
@@ -366,9 +382,12 @@ function escapeRegex(value: string): string {
 }
 
 function comparableName(value: string): string {
-  // Takeout sanitises path separators in media names. Preserve every other
-  // Unicode character so unrelated non-Latin or accented titles stay distinct.
-  return value.normalize('NFC').toLocaleLowerCase().replace(/[\\/]/g, '_');
+  // Takeout replaces these ASCII filename characters with underscores. Keep
+  // all other Unicode characters intact so unrelated titles remain distinct.
+  return value
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[&'":?*<>|%\\/]/g, '_');
 }
 
 /** 2 is an exact title, 1 is Takeout-normalised or shortened, 0 is incompatible. */
@@ -383,10 +402,8 @@ function titleMatchScore(title: string, videoName: string, outerDuplicate: numbe
         `${path.parse(title).name} (${outerDuplicate})${path.extname(title)}`,
       ]
     : [title];
-  const foldedVideo = videoName.normalize('NFC').toLocaleLowerCase();
-  if (
-    expectedNames.some((expected) => expected.normalize('NFC').toLocaleLowerCase() === foldedVideo)
-  )
+  const foldedVideo = videoName.normalize('NFC').toLowerCase();
+  if (expectedNames.some((expected) => expected.normalize('NFC').toLowerCase() === foldedVideo))
     return 2;
   const expectedPart = mediaPart(expectedNames[0]!);
   if (!expectedPart) return 0;
@@ -395,9 +412,7 @@ function titleMatchScore(title: string, videoName: string, outerDuplicate: numbe
   if (expectedStem === videoStem) return 1;
   // Google shortens the media stem and the sidecar independently. Compare
   // stems so the extension cannot interrupt the 46-character prefix rule.
-  const shorter = expectedStem.length < videoStem.length ? expectedStem : videoStem;
-  const longer = expectedStem.length < videoStem.length ? videoStem : expectedStem;
-  return shorter.length >= 46 && longer.startsWith(shorter) ? 1 : 0;
+  return videoStem.length >= 46 && expectedStem.startsWith(videoStem) ? 1 : 0;
 }
 
 async function albumNames(root: string, dir: string): Promise<string[]> {
