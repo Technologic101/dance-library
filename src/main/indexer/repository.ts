@@ -99,6 +99,7 @@ export type LocationWrite = {
   fileCreatedAt: string | null;
   fileModifiedAt: string | null;
   generation: number;
+  sourceKind: 'folder' | 'takeout';
   now: string;
 };
 
@@ -188,10 +189,10 @@ export function createRepository(db: Database.Database) {
   const insertLocationStmt = db.prepare(`
     INSERT INTO video_locations (
       id, video_id, library_id, path, path_key, filename, volume_id, file_id, size_bytes, mtime_ns,
-      file_created_at, file_modified_at, presence, last_scan_generation, created_at, updated_at
+      file_created_at, file_modified_at, presence, source_kind, last_scan_generation, created_at, updated_at
     ) VALUES (
       @id, @videoId, @libraryId, @path, @pathKey, @filename, @volumeId, @fileId, @sizeBytes, @mtimeNs,
-      @fileCreatedAt, @fileModifiedAt, 'present', @generation, @now, @now
+      @fileCreatedAt, @fileModifiedAt, 'present', @sourceKind, @generation, @now, @now
     )
   `);
   const updateLocationStmt = db.prepare(`
@@ -207,6 +208,7 @@ export function createRepository(db: Database.Database) {
       mtime_ns = @mtimeNs,
       file_created_at = @fileCreatedAt,
       file_modified_at = @fileModifiedAt,
+      source_kind = @sourceKind,
       presence = 'present',
       last_scan_generation = @generation,
       updated_at = @now

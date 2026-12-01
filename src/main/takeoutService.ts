@@ -2,51 +2,71 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import type { ConsolidationItem, ConsolidationReport, TakeoutImportResult } from '../shared/api';
-import { walkLibrary } from './indexer/walk';
+import { VIDEO_EXTENSIONS, walkLibrary } from './indexer/walk';
 import { pathKey } from './indexer/paths';
 
 type JsonObject = Record<string, unknown>;
+type MetadataResult = { sidecars: number; albums: number; errors: number };
 
-/** Applies Takeout-only metadata after the normal content-identity scan. */
+/** Applies Takeout-only metadata after the normal, read-only identity scan. */
 export async function applyTakeoutMetadata(
   db: Database.Database,
   root: string,
   libraryId: string,
-): Promise<{ sidecars: number; albums: number }> {
+): Promise<MetadataResult> {
   const { files } = await walkLibrary(root);
   let sidecars = 0;
   let albums = 0;
+  let errors = 0;
   const findLocation = db.prepare(
-    `SELECT id, video_id AS videoId FROM video_locations
-     WHERE library_id = ? AND path_key = ?`,
+    `SELECT vl.id, vl.video_id AS videoId, v.captured_at_source AS capturedAtSource
+     FROM video_locations vl JOIN videos v ON v.id = vl.video_id
+     WHERE vl.library_id = ? AND vl.path_key = ?`,
   );
-  const updateDate = db.prepare(
+  const updateTakenDate = db.prepare(
     `UPDATE videos SET captured_at = ?, captured_at_source = 'metadata',
        metadata_created_at = ?, updated_at = ? WHERE id = ?`,
+  );
+  const updateCreationDate = db.prepare(
+    `UPDATE videos SET captured_at = ?, captured_at_source = 'metadata', updated_at = ?
+     WHERE id = ? AND (captured_at_source IS NULL OR captured_at_source = 'file_time')`,
   );
   const clearAlbums = db.prepare(`DELETE FROM takeout_location_albums WHERE location_id = ?`);
   const insertAlbum = db.prepare(
     `INSERT OR IGNORE INTO takeout_location_albums (location_id, name) VALUES (?, ?)`,
   );
   const apply = db.transaction(
-    (locationId: string, videoId: string, capturedAt: string | null, names: string[]) => {
-      if (capturedAt) updateDate.run(capturedAt, capturedAt, new Date().toISOString(), videoId);
+    (locationId: string, videoId: string, date: TakeoutDate, names: string[]) => {
+      if (date.kind === 'taken')
+        updateTakenDate.run(date.value, date.value, new Date().toISOString(), videoId);
+      else if (date.kind === 'creation')
+        updateCreationDate.run(date.value, new Date().toISOString(), videoId);
       clearAlbums.run(locationId);
       for (const name of names) insertAlbum.run(locationId, name);
     },
   );
 
+  const sidecarsByFile = await matchSidecars(files);
   for (const file of files) {
-    const location = findLocation.get(libraryId, pathKey(file)) as
-      { id: string; videoId: string } | undefined;
-    if (!location) continue;
-    const metadata = await readMediaMetadata(file);
-    if (metadata.sidecar) sidecars++;
-    const names = await albumNames(root, path.dirname(file));
-    albums += names.length;
-    apply(location.id, location.videoId, metadata.capturedAt, names);
+    try {
+      const location = findLocation.get(libraryId, pathKey(file)) as
+        { id: string; videoId: string; capturedAtSource: string | null } | undefined;
+      if (!location) continue;
+      const sidecar = sidecarsByFile.get(file) ?? null;
+      let date: TakeoutDate = { kind: null, value: null };
+      if (sidecar) {
+        sidecars++;
+        date = takeoutDate(await readJson(sidecar));
+      }
+      const names = await albumNames(root, path.dirname(file));
+      albums += names.length;
+      apply(location.id, location.videoId, date, names);
+    } catch {
+      // A bad sidecar must not prevent other files or libraries from being scanned.
+      errors++;
+    }
   }
-  return { sidecars, albums };
+  return { sidecars, albums, errors };
 }
 
 export function consolidationReport(db: Database.Database): ConsolidationReport {
@@ -55,11 +75,14 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
       `SELECT v.id, COALESCE(v.title, MIN(vl.filename)) AS title,
          MAX(CASE WHEN l.source_kind = 'folder' AND vl.presence = 'present' THEN 1 ELSE 0 END) AS onDrive,
          MAX(CASE WHEN l.source_kind = 'takeout' AND vl.presence = 'present' THEN 1 ELSE 0 END) AS inTakeout,
-         GROUP_CONCAT(DISTINCT a.name) AS albums
+         json_group_array(DISTINCT CASE WHEN al.source_kind = 'takeout' AND avl.presence = 'present' THEN a.name END) AS albums
        FROM videos v
        JOIN video_locations vl ON vl.video_id = v.id
        JOIN libraries l ON l.id = vl.library_id
-       LEFT JOIN takeout_location_albums a ON a.location_id = vl.id
+       LEFT JOIN video_locations avl ON avl.video_id = v.id
+       LEFT JOIN libraries al ON al.id = avl.library_id
+       LEFT JOIN takeout_location_albums a ON a.location_id = avl.id
+       WHERE v.excluded = 0
        GROUP BY v.id
        HAVING onDrive = 1 OR inTakeout = 1
        ORDER BY title COLLATE NOCASE, v.id`,
@@ -69,16 +92,17 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
     title: string;
     onDrive: number;
     inTakeout: number;
-    albums: string | null;
+    albums: string;
   }[];
   const both: ConsolidationItem[] = [];
   const driveOnly: ConsolidationItem[] = [];
   const googleOnly: ConsolidationItem[] = [];
   for (const row of rows) {
+    const parsed = JSON.parse(row.albums) as (string | null)[];
     const item: ConsolidationItem = {
       videoId: row.id,
       title: row.title,
-      albumNames: row.albums ? row.albums.split(',').sort() : [],
+      albumNames: parsed.filter((name): name is string => typeof name === 'string').sort(),
       wouldNeedCopying: Boolean(row.inTakeout && !row.onDrive),
     };
     if (row.onDrive && row.inTakeout) both.push(item);
@@ -96,9 +120,10 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
 export function takeoutResult(
   libraryId: string,
   scan: TakeoutImportResult['scan'],
-  metadata: { sidecars: number; albums: number },
+  metadata: MetadataResult,
   report: ConsolidationReport,
 ): TakeoutImportResult {
+  scan.errors += metadata.errors;
   return {
     libraryId,
     scan,
@@ -108,69 +133,168 @@ export function takeoutResult(
   };
 }
 
-async function readMediaMetadata(
-  file: string,
-): Promise<{ sidecar: string | null; capturedAt: string | null }> {
-  const sidecar = await findSidecar(file);
-  if (!sidecar) return { sidecar: null, capturedAt: null };
-  const json = await readJson(sidecar);
-  return { sidecar, capturedAt: takeoutDate(json) };
-}
+type TakeoutDate = { kind: 'taken' | 'creation' | null; value: string | null };
 
-async function findSidecar(file: string): Promise<string | null> {
-  const dir = path.dirname(file);
-  const name = path.basename(file);
-  const parsed = path.parse(name);
-  const duplicate = /^(.*?)(?: ?\((\d+)\))$/.exec(parsed.name);
-  const candidates = [
-    `${name}.json`,
-    `${name}.supplemental-metadata.json`,
-    ...(duplicate
-      ? [
-          `${duplicate[1]}${parsed.ext}(${duplicate[2]}).json`,
-          `${duplicate[1]}${parsed.ext}.supplemental-metadata(${duplicate[2]}).json`,
-        ]
-      : []),
-  ];
-  for (const candidate of candidates) {
-    const full = path.join(dir, candidate);
-    if (await existsFile(full)) return full;
-  }
-  let entries: string[];
-  try {
-    entries = await fs.promises.readdir(dir);
-  } catch {
-    return null;
-  }
-  const jsonFiles = entries.filter((entry) => entry.toLowerCase().endsWith('.json'));
-  for (const entry of jsonFiles) {
-    const json = await readJson(path.join(dir, entry));
-    if (typeof json.title === 'string' && json.title === name) return path.join(dir, entry);
-  }
-  const normalizedVideo = normalizeDuplicate(name).toLowerCase();
-  const prefix = normalizedVideo.slice(0, Math.min(46, normalizedVideo.length));
-  const matches = jsonFiles.filter((entry) =>
-    normalizeDuplicate(entry.replace(/(?:\.supplemental-metadata)?\.json$/i, ''))
-      .toLowerCase()
-      .startsWith(prefix),
-  );
-  return matches.length === 1 ? path.join(dir, matches[0]!) : null;
-}
-
-function normalizeDuplicate(value: string): string {
-  return value.replace(/ ?\((\d+)\)(?=\.[^.]+$)/, '$1').replace(/\((\d+)\)$/, '$1');
-}
-
-function takeoutDate(json: JsonObject): string | null {
-  for (const key of ['photoTakenTime', 'creationTime']) {
+function takeoutDate(json: JsonObject): TakeoutDate {
+  for (const [key, kind] of [
+    ['photoTakenTime', 'taken'],
+    ['creationTime', 'creation'],
+  ] as const) {
     const value = json[key];
     if (!value || typeof value !== 'object') continue;
     const timestamp = (value as JsonObject).timestamp;
-    if (typeof timestamp !== 'string' && typeof timestamp !== 'number') continue;
+    if (
+      (typeof timestamp !== 'string' && typeof timestamp !== 'number') ||
+      (typeof timestamp === 'string' && !/^-?\d+$/.test(timestamp)) ||
+      (typeof timestamp === 'number' && !Number.isInteger(timestamp))
+    )
+      continue;
     const seconds = Number(timestamp);
-    if (Number.isFinite(seconds)) return new Date(seconds * 1000).toISOString();
+    if (!Number.isSafeInteger(seconds)) continue;
+    const date = new Date(seconds * 1000);
+    const year = date.getUTCFullYear();
+    if (!Number.isFinite(date.getTime()) || year < 1971 || year > 2100) continue;
+    return { kind, value: date.toISOString() };
   }
-  return null;
+  return { kind: null, value: null };
+}
+
+type NamedPart = { stem: string; ext: string; duplicate: number };
+
+function mediaPart(name: string): NamedPart | null {
+  const parsed = path.parse(name);
+  if (!parsed.ext) return null;
+  const match = /^(.*?)(?: ?\((\d+)\))?$/.exec(parsed.name);
+  if (!match) return null;
+  return { stem: match[1]!, ext: parsed.ext, duplicate: Number(match[2] ?? 0) };
+}
+
+function sidecarPart(name: string): NamedPart | null {
+  if (!/\.json$/i.test(name)) return null;
+  let base = name.replace(/\.json$/i, '');
+  let duplicate = 0;
+  const trailing = /\((\d+)\)$/.exec(base);
+  if (trailing) {
+    duplicate = Number(trailing[1]);
+    base = base.slice(0, trailing.index);
+  }
+  base = base.replace(/\.supplemental-[a-z-]*$/i, '');
+  // Google truncates the whole sidecar name, sometimes in the middle of
+  // "supplemental-metadata". Recover the media extension before that suffix.
+  const lower = base.toLowerCase();
+  for (const extension of VIDEO_EXTENSIONS) {
+    const marker = `.${extension}.supp`;
+    const index = lower.indexOf(marker);
+    if (index >= 0) {
+      base = base.slice(0, index + extension.length + 1);
+      break;
+    }
+  }
+  const parsed = path.parse(base);
+  if (!parsed.ext) return null;
+  const beforeExtension = /^(.*?)(?: ?\((\d+)\))?$/.exec(parsed.name);
+  if (!beforeExtension) return null;
+  if (beforeExtension[2] != null) duplicate = Number(beforeExtension[2]);
+  return { stem: beforeExtension[1]!, ext: parsed.ext, duplicate };
+}
+
+async function matchSidecars(files: string[]): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  const byDir = new Map<string, string[]>();
+  for (const file of files) {
+    const dir = path.dirname(file);
+    const group = byDir.get(dir) ?? [];
+    group.push(file);
+    byDir.set(dir, group);
+  }
+  for (const [dir, videos] of byDir) {
+    let entries: string[];
+    try {
+      entries = await fs.promises.readdir(dir);
+    } catch {
+      continue;
+    }
+    const sidecars: {
+      file: string;
+      name: string;
+      part: NamedPart | null;
+      duplicate: number;
+      title: string | null;
+    }[] = [];
+    for (const name of entries.filter((entry) => /\.json$/i.test(entry))) {
+      const full = path.join(dir, name);
+      if (!(await isRegularFile(full))) continue;
+      const part = sidecarPart(name);
+      const json = await readJson(full);
+      const trailingDuplicate = /\((\d+)\)(?:\.json)$/i.exec(name);
+      sidecars.push({
+        file: full,
+        name,
+        part,
+        duplicate: part?.duplicate ?? Number(trailingDuplicate?.[1] ?? 0),
+        title: typeof json.title === 'string' ? json.title : null,
+      });
+    }
+    const proposals: { video: string; sidecar: string; score: number }[] = [];
+    for (const video of videos) {
+      const videoName = path.basename(video);
+      const part = mediaPart(videoName);
+      if (!part) continue;
+      for (const sidecar of sidecars) {
+        if (part.duplicate !== sidecar.duplicate) continue;
+        const videoBase = `${part.stem}${part.ext}`.toLowerCase();
+        const sidecarBase = sidecar.part
+          ? `${sidecar.part.stem}${sidecar.part.ext}`.toLowerCase()
+          : '';
+        const editedBase = part.stem.toLowerCase().endsWith('-edited')
+          ? `${part.stem.slice(0, -7)}${part.ext}`.toLowerCase()
+          : null;
+        const titlePart = sidecar.title ? mediaPart(sidecar.title) : null;
+        const titleNamesAnotherDuplicate =
+          titlePart != null && titlePart.duplicate !== part.duplicate;
+        let score = 0;
+        if (sidecar.part && part.ext.toLowerCase() !== sidecar.part.ext.toLowerCase()) continue;
+        if (sidecarBase === videoBase) score = 4;
+        else if (editedBase && sidecarBase === editedBase) score = 3;
+        else if (sidecar.title === videoName && !titleNamesAnotherDuplicate) score = 3;
+        else {
+          const prefixLength = Math.min(46, videoBase.length);
+          if (
+            prefixLength > 0 &&
+            videoBase.startsWith(sidecarBase) &&
+            sidecarBase.length >= prefixLength
+          )
+            score = 2;
+        }
+        if (score) proposals.push({ video, sidecar: sidecar.file, score });
+      }
+    }
+    proposals.sort((a, b) => b.score - a.score);
+    const usedVideos = new Set<string>();
+    const usedSidecars = new Set<string>();
+    for (const proposal of proposals) {
+      if (usedVideos.has(proposal.video) || usedSidecars.has(proposal.sidecar)) continue;
+      const tiedForVideo = proposals.some(
+        (other) =>
+          other !== proposal &&
+          other.video === proposal.video &&
+          other.score === proposal.score &&
+          !usedSidecars.has(other.sidecar),
+      );
+      const tiedForSidecar = proposals.some(
+        (other) =>
+          other !== proposal &&
+          other.sidecar === proposal.sidecar &&
+          other.score === proposal.score &&
+          !usedVideos.has(other.video),
+      );
+      if (tiedForVideo || tiedForSidecar) continue;
+      result.set(proposal.video, proposal.sidecar);
+      usedVideos.add(proposal.video);
+      usedSidecars.add(proposal.sidecar);
+    }
+  }
+  return result;
 }
 
 async function albumNames(root: string, dir: string): Promise<string[]> {
@@ -182,7 +306,7 @@ async function albumNames(root: string, dir: string): Promise<string[]> {
 
 async function readJson(file: string): Promise<JsonObject> {
   try {
-    const text = await fs.promises.readFile(file, 'utf8');
+    const text = (await fs.promises.readFile(file, 'utf8')).replace(/^\uFEFF/, '');
     const value: unknown = JSON.parse(text);
     return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonObject) : {};
   } catch {
@@ -190,9 +314,9 @@ async function readJson(file: string): Promise<JsonObject> {
   }
 }
 
-async function existsFile(file: string): Promise<boolean> {
+async function isRegularFile(file: string): Promise<boolean> {
   try {
-    return (await fs.promises.stat(file)).isFile();
+    return (await fs.promises.lstat(file)).isFile();
   } catch {
     return false;
   }

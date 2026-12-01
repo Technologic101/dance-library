@@ -245,6 +245,7 @@ export async function scanLibrary(
     try {
       const outcome = await indexFile(repo, deps, options.thumbsDir, {
         libraryId: library.id,
+        sourceKind: library.sourceKind,
         generation,
         filePath: file,
         seen,
@@ -304,7 +305,13 @@ async function indexFile(
   repo: CatalogRepository,
   deps: ScanDeps,
   thumbsDir: string,
-  input: { libraryId: string; generation: number; filePath: string; seen: Set<string> },
+  input: {
+    libraryId: string;
+    sourceKind: 'folder' | 'takeout';
+    generation: number;
+    filePath: string;
+    seen: Set<string>;
+  },
 ): Promise<IndexOutcome | null> {
   let stat: IndexedStat;
   try {
@@ -425,12 +432,20 @@ async function indexFile(
   }
 
   const probed = await probeFile(input.filePath, deps);
-  const captured = chooseCaptureDate({
+  let captured = chooseCaptureDate({
     metadataCreatedAt: probed.metadataCreatedAt,
     filename,
-    fileCreatedAt: stat.birthtime,
+    fileCreatedAt: input.sourceKind === 'takeout' ? null : stat.birthtime,
     fileModifiedAt: stat.mtime,
   });
+  if (
+    input.sourceKind === 'takeout' &&
+    target &&
+    captured.source === 'file_time' &&
+    (target.capturedAtSource === 'metadata' || target.capturedAtSource === 'filename')
+  ) {
+    captured = { capturedAt: target.capturedAt, source: target.capturedAtSource };
+  }
   const now = deps.now();
   const thumbId = target?.id ?? randomUUID();
   const thumbnailFile = await writeVideoThumbnail(
@@ -778,7 +793,12 @@ async function writeVideoThumbnail(
 function locationWrite(
   id: string,
   videoId: string,
-  input: { libraryId: string; generation: number; filePath: string },
+  input: {
+    libraryId: string;
+    sourceKind: 'folder' | 'takeout';
+    generation: number;
+    filePath: string;
+  },
   stat: IndexedStat,
   filename: string,
   deps: ScanDeps,
@@ -796,6 +816,7 @@ function locationWrite(
     mtimeNs: stat.mtimeNs,
     fileCreatedAt: isoOrNull(stat.birthtime),
     fileModifiedAt: isoOrNull(stat.mtime),
+    sourceKind: input.sourceKind,
     generation: input.generation,
     now: deps.now(),
   };

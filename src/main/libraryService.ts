@@ -174,8 +174,10 @@ export function createLibraryService(
       return enqueue(async () => {
         const result = await scanLibrary(db, id, deps, { thumbsDir, onProgress });
         const library = repo.getLibrary(id);
-        if (library?.sourceKind === 'takeout')
-          await applyTakeoutMetadata(db, library.path, library.id);
+        if (library?.sourceKind === 'takeout') {
+          const metadata = await applyTakeoutMetadata(db, library.path, library.id);
+          result.errors += metadata.errors;
+        }
         return result;
       });
     },
@@ -202,7 +204,11 @@ export function createLibraryService(
           });
         }
         const scan = await scanLibrary(db, library.id, deps, { thumbsDir, onProgress });
-        const metadata = await applyTakeoutMetadata(db, resolved, library.id);
+        const current = repo.getLibrary(library.id);
+        const metadata =
+          current?.availability === 'online' && current.lastError == null
+            ? await applyTakeoutMetadata(db, current.path, current.id)
+            : { sidecars: 0, albums: 0, errors: 0 };
         return takeoutResult(library.id, scan, metadata, consolidationReport(db));
       });
     },
@@ -232,8 +238,13 @@ export function createLibraryService(
             summary,
             await scanLibrary(db, library.id, deps, { thumbsDir, onProgress }),
           );
-          if (library.sourceKind === 'takeout')
-            await applyTakeoutMetadata(db, library.path, library.id);
+          if (library.sourceKind === 'takeout') {
+            const current = repo.getLibrary(library.id);
+            if (current?.availability === 'online' && current.lastError == null) {
+              const metadata = await applyTakeoutMetadata(db, current.path, current.id);
+              summary.errors += metadata.errors;
+            }
+          }
         }
         return summary;
       });
