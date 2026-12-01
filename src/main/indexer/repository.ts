@@ -40,6 +40,7 @@ export type LocationRecord = {
   fileCreatedAt: string | null;
   fileModifiedAt: string | null;
   presence: 'present' | 'missing';
+  sourceKind: 'folder' | 'takeout';
   createdAt: string;
 };
 
@@ -116,7 +117,7 @@ const LOCATION_SELECT = `
     id, video_id AS videoId, library_id AS libraryId, path, filename,
     volume_id AS volumeId, file_id AS fileId, size_bytes AS sizeBytes, mtime_ns AS mtimeNs,
     file_created_at AS fileCreatedAt, file_modified_at AS fileModifiedAt,
-    presence, created_at AS createdAt
+    presence, source_kind AS sourceKind, created_at AS createdAt
   FROM video_locations
 `;
 

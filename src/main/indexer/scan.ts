@@ -99,8 +99,15 @@ export function mergeScanSummary(total: ScanSummary, part: ScanSummary): void {
   total.errors += part.errors;
 }
 
-function captureSourceRank(source: CaptureDateSource | null): number {
-  return source === 'metadata' ? 3 : source === 'filename' ? 2 : source === 'file_time' ? 1 : 0;
+function captureSourceRank(
+  source: CaptureDateSource | null,
+  sourceKind: 'folder' | 'takeout',
+  metadataCreatedAt: string | null,
+): number {
+  if (source === 'metadata') return metadataCreatedAt ? 4 : 1;
+  if (source === 'filename') return 3;
+  if (source === 'file_time') return sourceKind === 'folder' ? 2 : 1;
+  return 0;
 }
 
 /**
@@ -442,8 +449,32 @@ async function indexFile(
     fileCreatedAt: input.sourceKind === 'takeout' ? null : stat.birthtime,
     fileModifiedAt: stat.mtime,
   });
-  if (target && captureSourceRank(captured.source) <= captureSourceRank(target.capturedAtSource)) {
-    captured = { capturedAt: target.capturedAt, source: target.capturedAtSource };
+  let metadataCreatedAt = probed.metadataCreatedAt;
+  if (target) {
+    const targetLocations = repo.locationsForVideo(target.id);
+    const oldFileTimeLocation =
+      target.capturedAtSource === 'file_time'
+        ? targetLocations.find(
+            (item) =>
+              item.fileCreatedAt === target.capturedAt || item.fileModifiedAt === target.capturedAt,
+          )
+        : null;
+    const oldSourceKind = oldFileTimeLocation
+      ? oldFileTimeLocation.sourceKind
+      : targetLocations.some((item) => item.sourceKind === 'folder')
+        ? 'folder'
+        : 'takeout';
+    const newRank = captureSourceRank(captured.source, input.sourceKind, probed.metadataCreatedAt);
+    const oldRank = captureSourceRank(
+      target.capturedAtSource,
+      oldSourceKind,
+      target.metadataCreatedAt,
+    );
+    const reindexingSupplier = location != null && location.id === oldFileTimeLocation?.id;
+    if (newRank < oldRank || (newRank === oldRank && !reindexingSupplier)) {
+      captured = { capturedAt: target.capturedAt, source: target.capturedAtSource };
+      metadataCreatedAt = target.metadataCreatedAt;
+    }
   }
   const now = deps.now();
   const thumbId = target?.id ?? randomUUID();
@@ -486,7 +517,7 @@ async function indexFile(
       container: extensionOf(filename),
       capturedAt: captured.capturedAt,
       capturedAtSource: captured.source,
-      metadataCreatedAt: probed.metadataCreatedAt,
+      metadataCreatedAt,
       metadataError: hashError ?? plan.fullHashError ?? probed.error,
       thumbnailFile,
       now,
