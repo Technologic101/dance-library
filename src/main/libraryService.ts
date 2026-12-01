@@ -49,6 +49,17 @@ export function createLibraryService(
     return run;
   }
 
+  async function applyTakeoutMetadataIfOnline(id: string) {
+    const library = repo.getLibrary(id);
+    if (
+      library?.sourceKind !== 'takeout' ||
+      library.availability !== 'online' ||
+      library.lastError != null
+    )
+      return { sidecars: 0, albums: 0, errors: 0 };
+    return applyTakeoutMetadata(db, library.path, library.id);
+  }
+
   return {
     listLibraries(): LibrarySummary[] {
       return repo.listLibrarySummaries();
@@ -173,11 +184,8 @@ export function createLibraryService(
     scanLibrary(id: string, onProgress?: ScanListener): Promise<ScanSummary> {
       return enqueue(async () => {
         const result = await scanLibrary(db, id, deps, { thumbsDir, onProgress });
-        const library = repo.getLibrary(id);
-        if (library?.sourceKind === 'takeout') {
-          const metadata = await applyTakeoutMetadata(db, library.path, library.id);
-          result.errors += metadata.errors;
-        }
+        const metadata = await applyTakeoutMetadataIfOnline(id);
+        result.errors += metadata.errors;
         return result;
       });
     },
@@ -204,11 +212,7 @@ export function createLibraryService(
           });
         }
         const scan = await scanLibrary(db, library.id, deps, { thumbsDir, onProgress });
-        const current = repo.getLibrary(library.id);
-        const metadata =
-          current?.availability === 'online' && current.lastError == null
-            ? await applyTakeoutMetadata(db, current.path, current.id)
-            : { sidecars: 0, albums: 0, errors: 0 };
+        const metadata = await applyTakeoutMetadataIfOnline(library.id);
         return takeoutResult(library.id, scan, metadata, consolidationReport(db));
       });
     },
@@ -239,11 +243,8 @@ export function createLibraryService(
             await scanLibrary(db, library.id, deps, { thumbsDir, onProgress }),
           );
           if (library.sourceKind === 'takeout') {
-            const current = repo.getLibrary(library.id);
-            if (current?.availability === 'online' && current.lastError == null) {
-              const metadata = await applyTakeoutMetadata(db, current.path, current.id);
-              summary.errors += metadata.errors;
-            }
+            const metadata = await applyTakeoutMetadataIfOnline(library.id);
+            summary.errors += metadata.errors;
           }
         }
         return summary;

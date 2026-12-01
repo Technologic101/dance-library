@@ -161,6 +161,8 @@ function takeoutDate(json: JsonObject): TakeoutDate {
 
 type NamedPart = { stem: string; ext: string; duplicate: number };
 
+type SidecarPart = NamedPart & { base: string; truncated: boolean };
+
 function mediaPart(name: string): NamedPart | null {
   const parsed = path.parse(name);
   if (!parsed.ext) return null;
@@ -169,7 +171,7 @@ function mediaPart(name: string): NamedPart | null {
   return { stem: match[1]!, ext: parsed.ext, duplicate: Number(match[2] ?? 0) };
 }
 
-function sidecarPart(name: string): NamedPart | null {
+function sidecarPart(name: string): SidecarPart | null {
   if (!/\.json$/i.test(name)) return null;
   let base = name.replace(/\.json$/i, '');
   let duplicate = 0;
@@ -178,6 +180,8 @@ function sidecarPart(name: string): NamedPart | null {
     duplicate = Number(trailing[1]);
     base = base.slice(0, trailing.index);
   }
+  const rawBase = base;
+  const truncated = rawBase.length === 46;
   base = base.replace(/\.supplemental-[a-z-]*$/i, '');
   // Google truncates the whole sidecar name, sometimes in the middle of
   // "supplemental-metadata". Recover the media extension before that suffix.
@@ -194,8 +198,11 @@ function sidecarPart(name: string): NamedPart | null {
   if (!parsed.ext) return null;
   const beforeExtension = /^(.*?)(?: ?\((\d+)\))?$/.exec(parsed.name);
   if (!beforeExtension) return null;
-  if (beforeExtension[2] != null) duplicate = Number(beforeExtension[2]);
-  return { stem: beforeExtension[1]!, ext: parsed.ext, duplicate };
+  // A number outside the extension is Takeout's duplicate number. If it was
+  // present, an inner number is part of the user's original filename.
+  if (!trailing && beforeExtension[2] != null) duplicate = Number(beforeExtension[2]);
+  const stem = trailing && beforeExtension[2] != null ? parsed.name : beforeExtension[1]!;
+  return { stem, ext: parsed.ext, duplicate, base: rawBase, truncated };
 }
 
 async function matchSidecars(files: string[]): Promise<Map<string, string>> {
@@ -218,6 +225,8 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
       file: string;
       name: string;
       part: NamedPart | null;
+      base: string;
+      truncated: boolean;
       duplicate: number;
       title: string | null;
     }[] = [];
@@ -227,10 +236,13 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
       const part = sidecarPart(name);
       const json = await readJson(full);
       const trailingDuplicate = /\((\d+)\)(?:\.json)$/i.exec(name);
+      const base = name.replace(/\.json$/i, '').replace(/\((\d+)\)$/, '');
       sidecars.push({
         file: full,
         name,
         part,
+        base,
+        truncated: base.length === 46,
         duplicate: part?.duplicate ?? Number(trailingDuplicate?.[1] ?? 0),
         title: typeof json.title === 'string' ? json.title : null,
       });
@@ -243,6 +255,7 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
       for (const sidecar of sidecars) {
         if (part.duplicate !== sidecar.duplicate) continue;
         const videoBase = `${part.stem}${part.ext}`.toLowerCase();
+        const videoNameLower = videoName.toLowerCase();
         const sidecarBase = sidecar.part
           ? `${sidecar.part.stem}${sidecar.part.ext}`.toLowerCase()
           : '';
@@ -253,19 +266,23 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
         const titleNamesAnotherDuplicate =
           titlePart != null && titlePart.duplicate !== part.duplicate;
         let score = 0;
-        if (sidecar.part && part.ext.toLowerCase() !== sidecar.part.ext.toLowerCase()) continue;
-        if (sidecarBase === videoBase) score = 4;
+        const exactRaw =
+          sidecar.base.toLowerCase() === videoNameLower &&
+          sidecar.part?.stem.toLowerCase() === part.stem.toLowerCase();
+        const titleMatches = sidecar.title === videoName && !titleNamesAnotherDuplicate;
+        const truncatedPrefix =
+          sidecar.truncated &&
+          `${videoBase}.supplemental-metadata`.startsWith(sidecar.base.toLowerCase());
+        // Exact raw names must win before interpreting duplicate-looking text
+        // inside the media filename. Truncated names may end mid-extension, so
+        // their parsed extension is not meaningful.
+        if (exactRaw) score = 5;
+        else if (titleMatches) score = 4;
+        else if (truncatedPrefix) score = 3;
+        else if (sidecar.part && part.ext.toLowerCase() !== sidecar.part.ext.toLowerCase())
+          continue;
+        else if (sidecarBase === videoBase) score = 4;
         else if (editedBase && sidecarBase === editedBase) score = 3;
-        else if (sidecar.title === videoName && !titleNamesAnotherDuplicate) score = 3;
-        else {
-          const prefixLength = Math.min(46, videoBase.length);
-          if (
-            prefixLength > 0 &&
-            videoBase.startsWith(sidecarBase) &&
-            sidecarBase.length >= prefixLength
-          )
-            score = 2;
-        }
         if (score) proposals.push({ video, sidecar: sidecar.file, score });
       }
     }
@@ -273,7 +290,9 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
     const usedVideos = new Set<string>();
     const usedSidecars = new Set<string>();
     for (const proposal of proposals) {
-      if (usedVideos.has(proposal.video) || usedSidecars.has(proposal.sidecar)) continue;
+      const edited = path.parse(proposal.video).name.toLowerCase().endsWith('-edited');
+      if (usedVideos.has(proposal.video) || (usedSidecars.has(proposal.sidecar) && !edited))
+        continue;
       const tiedForVideo = proposals.some(
         (other) =>
           other !== proposal &&
@@ -288,10 +307,23 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
           other.score === proposal.score &&
           !usedVideos.has(other.video),
       );
-      if (tiedForVideo || tiedForSidecar) continue;
+      // Stable filename ordering resolves equally good exports instead of
+      // dropping metadata entirely.
+      if (tiedForVideo) {
+        const preferred = proposals
+          .filter(
+            (other) =>
+              other.video === proposal.video &&
+              other.score === proposal.score &&
+              !usedSidecars.has(other.sidecar),
+          )
+          .sort((a, b) => a.sidecar.localeCompare(b.sidecar))[0];
+        if (preferred !== proposal) continue;
+      }
+      if (tiedForSidecar && !edited) continue;
       result.set(proposal.video, proposal.sidecar);
       usedVideos.add(proposal.video);
-      usedSidecars.add(proposal.sidecar);
+      if (!edited) usedSidecars.add(proposal.sidecar);
     }
   }
   return result;

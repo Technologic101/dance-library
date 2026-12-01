@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import type { ScanProgress, ScanSummary } from '../../shared/api';
-import { chooseCaptureDate } from './captureDate';
+import { chooseCaptureDate, type CaptureDateSource } from './captureDate';
 import { FULL_HASH_KIND } from './contentHash';
 import { pathsEqual } from './paths';
 import { clipError } from './process';
@@ -97,6 +97,10 @@ export function mergeScanSummary(total: ScanSummary, part: ScanSummary): void {
   total.missing += part.missing;
   total.offline += part.offline;
   total.errors += part.errors;
+}
+
+function captureSourceRank(source: CaptureDateSource | null): number {
+  return source === 'metadata' ? 3 : source === 'filename' ? 2 : source === 'file_time' ? 1 : 0;
 }
 
 /**
@@ -438,12 +442,7 @@ async function indexFile(
     fileCreatedAt: input.sourceKind === 'takeout' ? null : stat.birthtime,
     fileModifiedAt: stat.mtime,
   });
-  if (
-    input.sourceKind === 'takeout' &&
-    target &&
-    captured.source === 'file_time' &&
-    (target.capturedAtSource === 'metadata' || target.capturedAtSource === 'filename')
-  ) {
+  if (target && captureSourceRank(captured.source) <= captureSourceRank(target.capturedAtSource)) {
     captured = { capturedAt: target.capturedAt, source: target.capturedAtSource };
   }
   const now = deps.now();
