@@ -29,7 +29,12 @@ export async function applyTakeoutMetadata(
   );
   const updateCreationDate = db.prepare(
     `UPDATE videos SET captured_at = ?, captured_at_source = 'metadata', updated_at = ?
-     WHERE id = ? AND (captured_at_source IS NULL OR captured_at_source = 'file_time')`,
+     WHERE id = ? AND (captured_at_source IS NULL OR
+       (captured_at_source = 'file_time' AND NOT EXISTS (
+         SELECT 1 FROM video_locations vl
+         JOIN libraries l ON l.id = vl.library_id
+         WHERE vl.video_id = videos.id AND vl.presence = 'present' AND l.source_kind = 'folder'
+       )))`,
   );
   const clearAlbums = db.prepare(`DELETE FROM takeout_location_albums WHERE location_id = ?`);
   const insertAlbum = db.prepare(
@@ -161,7 +166,7 @@ function takeoutDate(json: JsonObject): TakeoutDate {
 
 type NamedPart = { stem: string; ext: string; duplicate: number };
 
-type SidecarPart = NamedPart & { base: string; truncated: boolean };
+type SidecarPart = NamedPart & { base: string; truncated: boolean; outerDuplicate: number };
 
 function mediaPart(name: string): NamedPart | null {
   const parsed = path.parse(name);
@@ -175,9 +180,11 @@ function sidecarPart(name: string): SidecarPart | null {
   if (!/\.json$/i.test(name)) return null;
   let base = name.replace(/\.json$/i, '');
   let duplicate = 0;
+  let outerDuplicate = 0;
   const trailing = /\((\d+)\)$/.exec(base);
   if (trailing) {
-    duplicate = Number(trailing[1]);
+    outerDuplicate = Number(trailing[1]);
+    duplicate = outerDuplicate;
     base = base.slice(0, trailing.index);
   }
   const rawBase = base;
@@ -202,7 +209,7 @@ function sidecarPart(name: string): SidecarPart | null {
   // present, an inner number is part of the user's original filename.
   if (!trailing && beforeExtension[2] != null) duplicate = Number(beforeExtension[2]);
   const stem = trailing && beforeExtension[2] != null ? parsed.name : beforeExtension[1]!;
-  return { stem, ext: parsed.ext, duplicate, base: rawBase, truncated };
+  return { stem, ext: parsed.ext, duplicate, base: rawBase, truncated, outerDuplicate };
 }
 
 async function matchSidecars(files: string[]): Promise<Map<string, string>> {
@@ -224,7 +231,7 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
     const sidecars: {
       file: string;
       name: string;
-      part: NamedPart | null;
+      part: SidecarPart | null;
       base: string;
       truncated: boolean;
       duplicate: number;
@@ -247,9 +254,10 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
         title: typeof json.title === 'string' ? json.title : null,
       });
     }
-    const originals = videos.filter((video) => !editedSiblingName(path.basename(video)));
     const proposals: { video: string; sidecar: string; score: number }[] = [];
-    for (const video of originals) {
+    for (const [videoIndex, video] of videos.entries()) {
+      if (videoIndex > 0 && videoIndex % 100 === 0)
+        await new Promise<void>((resolve) => setImmediate(resolve));
       const videoName = path.basename(video);
       const part = mediaPart(videoName);
       if (!part) continue;
@@ -260,14 +268,14 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
         const sidecarBase = sidecar.part
           ? `${sidecar.part.stem}${sidecar.part.ext}`.toLowerCase()
           : '';
-        const titleCompatible = sidecar.title
-          ? titleMatchesVideo(sidecar.title, videoName, sidecar.duplicate)
-          : true;
+        const titleMatch = sidecar.title
+          ? titleMatchScore(sidecar.title, videoName, sidecar.part?.outerDuplicate ?? 0)
+          : 0;
+        const titleCompatible = sidecar.title ? titleMatch > 0 : true;
         let score = 0;
         const exactRaw =
           sidecar.base.toLowerCase() === videoNameLower &&
           sidecar.part?.stem.toLowerCase() === part.stem.toLowerCase();
-        const titleMatches = sidecar.title != null && titleCompatible;
         const truncatedPrefix =
           sidecar.truncated &&
           titleCompatible &&
@@ -275,8 +283,9 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
         // Exact raw names must win before interpreting duplicate-looking text
         // inside the media filename. Truncated names may end mid-extension, so
         // their parsed extension is not meaningful.
-        if (exactRaw) score = 5;
-        else if (titleMatches) score = 4;
+        if (exactRaw) score = 6;
+        else if (titleMatch === 2) score = 5;
+        else if (titleMatch === 1) score = 4;
         else if (truncatedPrefix) score = 3;
         else if (sidecar.part && part.ext.toLowerCase() !== sidecar.part.ext.toLowerCase())
           continue;
@@ -287,8 +296,14 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
     proposals.sort((a, b) => b.score - a.score);
     const usedVideos = new Set<string>();
     const usedSidecars = new Set<string>();
+    const ambiguousVideos = new Set<string>();
     for (const proposal of proposals) {
-      if (usedVideos.has(proposal.video) || usedSidecars.has(proposal.sidecar)) continue;
+      if (
+        usedVideos.has(proposal.video) ||
+        ambiguousVideos.has(proposal.video) ||
+        usedSidecars.has(proposal.sidecar)
+      )
+        continue;
       const tiedForVideo = proposals.some(
         (other) =>
           other !== proposal &&
@@ -316,7 +331,10 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
           .sort((a, b) => a.sidecar.localeCompare(b.sidecar))[0];
         if (preferred !== proposal) continue;
       }
-      if (tiedForSidecar) continue;
+      if (tiedForSidecar) {
+        ambiguousVideos.add(proposal.video);
+        continue;
+      }
       result.set(proposal.video, proposal.sidecar);
       usedVideos.add(proposal.video);
       usedSidecars.add(proposal.sidecar);
@@ -324,7 +342,7 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
     const byName = new Map(videos.map((video) => [path.basename(video).toLowerCase(), video]));
     for (const video of videos) {
       const siblingName = editedSiblingName(path.basename(video));
-      if (!siblingName) continue;
+      if (!siblingName || result.has(video)) continue;
       const sibling = byName.get(siblingName.toLowerCase());
       const siblingSidecar = sibling ? result.get(sibling) : null;
       if (siblingSidecar) result.set(video, siblingSidecar);
@@ -336,29 +354,50 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
 function editedSiblingName(name: string): string | null {
   const part = mediaPart(name);
   if (!part || !part.stem.toLowerCase().endsWith('-edited')) return null;
-  const duplicate = part.duplicate ? `(${part.duplicate})` : '';
+  const spaced =
+    part.duplicate &&
+    new RegExp(` \\(${part.duplicate}\\)${escapeRegex(part.ext)}$`, 'i').test(name);
+  const duplicate = part.duplicate ? `${spaced ? ' ' : ''}(${part.duplicate})` : '';
   return `${part.stem.slice(0, -7)}${duplicate}${part.ext}`;
 }
 
-function comparableName(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9.]+/g, '_');
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function titleMatchesVideo(title: string, videoName: string, outerDuplicate: number): boolean {
+function comparableName(value: string): string {
+  // Takeout sanitises path separators in media names. Preserve every other
+  // Unicode character so unrelated non-Latin or accented titles stay distinct.
+  return value.normalize('NFC').toLocaleLowerCase().replace(/[\\/]/g, '_');
+}
+
+/** 2 is an exact title, 1 is Takeout-normalised or shortened, 0 is incompatible. */
+function titleMatchScore(title: string, videoName: string, outerDuplicate: number): number {
   const titlePart = mediaPart(title);
   const videoPart = mediaPart(videoName);
   if (!titlePart || !videoPart || titlePart.ext.toLowerCase() !== videoPart.ext.toLowerCase())
-    return false;
-  const expected = outerDuplicate
-    ? `${path.parse(title).name}(${outerDuplicate})${path.extname(title)}`
-    : title;
-  const normalizedExpected = comparableName(expected);
-  const normalizedVideo = comparableName(videoName);
-  return (
-    normalizedExpected === normalizedVideo ||
-    (normalizedExpected.length > 46 && normalizedExpected.startsWith(normalizedVideo)) ||
-    (normalizedVideo.length > 46 && normalizedVideo.startsWith(normalizedExpected))
-  );
+    return 0;
+  const expectedNames = outerDuplicate
+    ? [
+        `${path.parse(title).name}(${outerDuplicate})${path.extname(title)}`,
+        `${path.parse(title).name} (${outerDuplicate})${path.extname(title)}`,
+      ]
+    : [title];
+  const foldedVideo = videoName.normalize('NFC').toLocaleLowerCase();
+  if (
+    expectedNames.some((expected) => expected.normalize('NFC').toLocaleLowerCase() === foldedVideo)
+  )
+    return 2;
+  const expectedPart = mediaPart(expectedNames[0]!);
+  if (!expectedPart) return 0;
+  const expectedStem = comparableName(expectedPart.stem);
+  const videoStem = comparableName(videoPart.stem);
+  if (expectedStem === videoStem) return 1;
+  // Google shortens the media stem and the sidecar independently. Compare
+  // stems so the extension cannot interrupt the 46-character prefix rule.
+  const shorter = expectedStem.length < videoStem.length ? expectedStem : videoStem;
+  const longer = expectedStem.length < videoStem.length ? videoStem : expectedStem;
+  return shorter.length >= 46 && longer.startsWith(shorter) ? 1 : 0;
 }
 
 async function albumNames(root: string, dir: string): Promise<string[]> {
@@ -370,6 +409,9 @@ async function albumNames(root: string, dir: string): Promise<string[]> {
 
 async function readJson(file: string): Promise<JsonObject> {
   try {
+    // Metadata sidecars are tiny in practice. Avoid loading an accidental or
+    // hostile multi-gigabyte .json file into the Electron main process.
+    if ((await fs.promises.stat(file)).size > 10 * 1024 * 1024) return {};
     const text = (await fs.promises.readFile(file, 'utf8')).replace(/^\uFEFF/, '');
     const value: unknown = JSON.parse(text);
     return value && typeof value === 'object' && !Array.isArray(value) ? (value as JsonObject) : {};

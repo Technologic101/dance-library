@@ -504,10 +504,12 @@ async function indexFile(
     }
     const videoWrite = {
       id: videoId,
-      contentHash,
-      contentHashKind,
-      fullHash: plan.fullHash,
-      fullHashKind: plan.fullHash ? FULL_HASH_KIND : null,
+      // A transient hash failure proves nothing about identity. Retain the
+      // last good hashes so a later successful scan can detect replacement.
+      contentHash: contentHash ?? target?.contentHash ?? null,
+      contentHashKind: contentHashKind ?? target?.contentHashKind ?? null,
+      fullHash: plan.fullHash ?? target?.fullHash ?? null,
+      fullHashKind: plan.fullHash || target?.fullHash ? FULL_HASH_KIND : null,
       sizeBytes: stat.size,
       durationMs: probed.durationMs,
       width: probed.width,
