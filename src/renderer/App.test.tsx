@@ -6,6 +6,7 @@ import type {
   AppHealth,
   BulkVideoUpdate,
   CatalogFacets,
+  ConsolidationReport,
   LibrarySummary,
   PlaylistEntry,
   VideoDetails,
@@ -99,6 +100,67 @@ const emptyFacets: CatalogFacets = {
   instructors: [],
   tags: [],
   libraries: [{ id: 'lib', label: 'dance' }],
+};
+
+const consolidationReport: ConsolidationReport = {
+  counts: { both: 1, driveOnly: 2, googleOnly: 3, unverified: 1 },
+  both: [
+    {
+      videoId: 'both',
+      title: 'Shared lesson.mp4',
+      albumNames: ['Weekend workshops'],
+      wouldNeedCopying: false,
+      hasUnverifiedCopies: true,
+    },
+  ],
+  driveOnly: [
+    {
+      videoId: 'drive',
+      title: 'Drive dance.mp4',
+      albumNames: [],
+      wouldNeedCopying: false,
+      hasUnverifiedCopies: false,
+    },
+    {
+      videoId: 'drive-2',
+      title: 'Second drive dance.mp4',
+      albumNames: [],
+      wouldNeedCopying: false,
+      hasUnverifiedCopies: false,
+    },
+  ],
+  googleOnly: [
+    {
+      videoId: 'google',
+      title: 'Google dance.mp4',
+      albumNames: ['Lisbon Socials', 'Favorites'],
+      wouldNeedCopying: true,
+      hasUnverifiedCopies: false,
+    },
+    {
+      videoId: 'google-2',
+      title: 'Second Google dance.mp4',
+      albumNames: [],
+      wouldNeedCopying: true,
+      hasUnverifiedCopies: false,
+    },
+    {
+      videoId: 'google-3',
+      title: 'Uncertain Google dance.mp4',
+      albumNames: [],
+      wouldNeedCopying: null,
+      hasUnverifiedCopies: true,
+    },
+  ],
+  unverified: [
+    {
+      videoId: 'unknown',
+      title: 'Unverified dance.mp4',
+      albumNames: [],
+      wouldNeedCopying: null,
+      hasUnverifiedCopies: true,
+    },
+  ],
 };
 
 function apiDetails(id: string): VideoDetails {
@@ -267,6 +329,256 @@ beforeEach(() => {
 });
 
 describe('App', () => {
+  it('imports a Takeout folder, shows scan progress, and opens all report buckets', async () => {
+    let progressListener:
+      | ((
+          progress: Parameters<
+            NonNullable<typeof window.danceLibrary>['onScanProgress']
+          >[0] extends (value: infer P) => void
+            ? P
+            : never,
+        ) => void)
+      | null = null;
+    let finishImport:
+      | ((
+          value: Awaited<ReturnType<NonNullable<typeof window.danceLibrary>['importTakeout']>>,
+        ) => void)
+      | null = null;
+    const importTakeout = vi.fn(
+      () =>
+        new Promise<Awaited<ReturnType<NonNullable<typeof window.danceLibrary>['importTakeout']>>>(
+          (resolve) => {
+            finishImport = resolve;
+          },
+        ),
+    );
+    api({
+      importTakeout,
+      onScanProgress: (listener) => {
+        progressListener = listener;
+        return () => {};
+      },
+    });
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Import Takeout folder' }));
+    expect(importTakeout).toHaveBeenCalledOnce();
+    act(() =>
+      progressListener?.({
+        state: 'running',
+        libraryId: 'takeout',
+        libraryLabel: 'Google Takeout',
+        discovered: 4,
+        completed: 2,
+        currentFile: 'Google dance.mp4',
+        message: 'Scanning Google dance.mp4',
+      }),
+    );
+    expect(screen.getByRole('progressbar', { name: 'Scan progress' })).toHaveProperty('value', 2);
+    expect(screen.getByRole('status').textContent).toContain('Scanning Google dance.mp4');
+
+    await act(async () => {
+      finishImport?.({
+        libraryId: 'takeout',
+        scan: {
+          libraries: 1,
+          discovered: 4,
+          added: 4,
+          updated: 0,
+          unchanged: 0,
+          linked: 0,
+          missing: 0,
+          offline: 0,
+          errors: 0,
+        },
+        sidecarsRead: 2,
+        albumReferences: 3,
+        report: consolidationReport,
+      });
+    });
+
+    expect(await screen.findByRole('heading', { name: 'Consolidation report' })).toBeTruthy();
+    for (const [name, count] of [
+      ['Both', '1'],
+      ['Drive only', '2'],
+      ['Google only', '3'],
+      ['Unverified', '1'],
+    ]) {
+      const bucket = screen.getByRole('heading', { name: `${name} ${count}` }).closest('section');
+      expect(bucket).toBeTruthy();
+      expect(within(bucket!).getByText(count)).toBeTruthy();
+    }
+    expect(screen.getByText(/Albums: Lisbon Socials · Favorites/)).toBeTruthy();
+    expect(screen.getAllByText('Copy need unknown — identity is unverified.')).toHaveLength(2);
+    expect(screen.getAllByText('Also has an unverified drive or Takeout copy.')).toHaveLength(2);
+    expect(screen.getByText(/Import summary: 4 files found/).textContent).toContain(
+      'Import summary: 4 files found · 2 sidecars read · 3 albums · 0 errors · 0 offline',
+    );
+  });
+
+  it('opens a saved consolidation report without importing', async () => {
+    const importTakeout = vi.fn(async () => null);
+    const getConsolidationReport = vi.fn(async () => consolidationReport);
+    api({ importTakeout, getConsolidationReport });
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+
+    expect(await screen.findByRole('heading', { name: 'Consolidation report' })).toBeTruthy();
+    expect(getConsolidationReport).toHaveBeenCalledOnce();
+    expect(importTakeout).not.toHaveBeenCalled();
+    expect(screen.getByText('Google dance.mp4')).toBeTruthy();
+  });
+
+  it('shows report import failures and progress, then allows a second import', async () => {
+    let progressListener:
+      | ((
+          progress: Parameters<
+            NonNullable<typeof window.danceLibrary>['onScanProgress']
+          >[0] extends (value: infer P) => void
+            ? P
+            : never,
+        ) => void)
+      | null = null;
+    const importTakeout = vi
+      .fn<NonNullable<typeof window.danceLibrary>['importTakeout']>()
+      .mockRejectedValueOnce(new Error('Takeout is already a drive library'))
+      .mockResolvedValueOnce({
+        libraryId: 'takeout',
+        scan: {
+          libraries: 1,
+          discovered: 7,
+          added: 0,
+          updated: 0,
+          unchanged: 7,
+          linked: 0,
+          missing: 0,
+          offline: 1,
+          errors: 2,
+        },
+        sidecarsRead: 5,
+        albumReferences: 4,
+        report: consolidationReport,
+      });
+    api({
+      importTakeout,
+      getConsolidationReport: async () => consolidationReport,
+      onScanProgress: (listener) => {
+        progressListener = listener;
+        return () => {};
+      },
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    await screen.findByRole('heading', { name: 'Consolidation report' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Import Takeout folder' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Takeout is already a drive library',
+    );
+    act(() =>
+      progressListener?.({
+        state: 'running',
+        libraryId: 'takeout',
+        libraryLabel: 'Takeout',
+        discovered: 8,
+        completed: 3,
+        currentFile: 'clip.mp4',
+        message: 'Scanning clip.mp4',
+      }),
+    );
+    expect(screen.getByRole('progressbar', { name: 'Scan progress' })).toHaveProperty('value', 3);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Import Takeout folder' }));
+    expect((await screen.findByText(/Import summary: 7 files found/)).getAttribute('role')).toBe(
+      'alert',
+    );
+    expect(screen.getByText(/2 errors · 1 offline/)).toBeTruthy();
+    expect(importTakeout).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps catalog shortcuts inactive while the report is open', async () => {
+    const getVideoDetails = vi.fn(async (id: string) => apiDetails(id));
+    const updateVideo = vi.fn(async (id: string) => ({
+      ...(await apiDetails(id)),
+      undoToken: 'x',
+    }));
+    api({ getVideoDetails, updateVideo, getConsolidationReport: async () => consolidationReport });
+    render(<App />);
+    const option = (await screen.findAllByRole('option'))[0]!;
+    fireEvent.click(option);
+    fireEvent.click(screen.getByRole('button', { name: 'Open consolidation report' }));
+    await screen.findByRole('heading', { name: 'Consolidation report' });
+
+    for (const key of ['ArrowDown', 'f', 'e', 'p']) fireEvent.keyDown(window, { key });
+    expect(getVideoDetails).not.toHaveBeenCalled();
+    expect(updateVideo).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('refreshes an open report after a task', async () => {
+    const refreshed = {
+      ...consolidationReport,
+      counts: { ...consolidationReport.counts, both: 0 },
+      both: [],
+    };
+    const getConsolidationReport = vi
+      .fn()
+      .mockResolvedValueOnce(consolidationReport)
+      .mockResolvedValueOnce(refreshed);
+    api({ getConsolidationReport });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    await screen.findByRole('heading', { name: 'Both 1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan all' }));
+    expect(await screen.findByRole('heading', { name: 'Both 0' })).toBeTruthy();
+    expect(getConsolidationReport).toHaveBeenCalledTimes(2);
+  });
+
+  it('moves focus into the report and returns it to the opening button', async () => {
+    api({ getConsolidationReport: async () => consolidationReport });
+    render(<App />);
+    const open = await screen.findByRole('button', { name: 'Open consolidation report' });
+    open.focus();
+    fireEvent.click(open);
+    const heading = await screen.findByRole('heading', { name: 'Consolidation report' });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to videos' }));
+    await waitFor(() => expect(document.activeElement).toBe(open));
+  });
+
+  it('handles report load failure, import cancel, busy buttons, and empty buckets', async () => {
+    let finishImport!: (value: null) => void;
+    const importTakeout = vi.fn(() => new Promise<null>((resolve) => (finishImport = resolve)));
+    const emptyReport = {
+      counts: { both: 0, driveOnly: 0, googleOnly: 0, unverified: 0 },
+      both: [],
+      driveOnly: [],
+      googleOnly: [],
+      unverified: [],
+    };
+    const getConsolidationReport = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Report unavailable'))
+      .mockResolvedValue(emptyReport);
+    api({ importTakeout, getConsolidationReport });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Report unavailable');
+    fireEvent.click(screen.getByRole('button', { name: 'Open consolidation report' }));
+    await screen.findByRole('heading', { name: 'Consolidation report' });
+    expect(screen.getAllByText('No items.')).toHaveLength(4);
+    fireEvent.click(screen.getByRole('button', { name: 'Import Takeout folder' }));
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Import Takeout folder' }).disabled,
+    ).toBe(true);
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Open consolidation report' }).disabled,
+    ).toBe(true);
+    await act(async () => finishImport(null));
+    expect(screen.getByRole('heading', { name: 'Consolidation report' })).toBeTruthy();
+  });
+
   it('reloads a saved playlist loop after close and preserves navigation during the save', async () => {
     let entries: PlaylistEntry[] = [
       {

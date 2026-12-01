@@ -81,7 +81,8 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
       `SELECT v.id, COALESCE(v.title, MIN(vl.filename)) AS title,
          MAX(CASE WHEN l.source_kind = 'folder' AND vl.presence = 'present' AND vl.identity_verified = 1 THEN 1 ELSE 0 END) AS onDrive,
          MAX(CASE WHEN l.source_kind = 'takeout' AND vl.presence = 'present' AND vl.identity_verified = 1 THEN 1 ELSE 0 END) AS inTakeout,
-         MAX(CASE WHEN vl.presence = 'present' AND vl.identity_verified = 0 THEN 1 ELSE 0 END) AS hasUnverified,
+         MAX(CASE WHEN l.source_kind = 'folder' AND vl.presence = 'present' AND vl.identity_verified = 0 THEN 1 ELSE 0 END) AS hasUnverifiedDrive,
+         MAX(CASE WHEN l.source_kind = 'takeout' AND vl.presence = 'present' AND vl.identity_verified = 0 THEN 1 ELSE 0 END) AS hasUnverifiedTakeout,
          json_group_array(DISTINCT CASE WHEN al.source_kind = 'takeout' AND avl.presence = 'present' AND avl.identity_verified = 1 THEN a.name END) AS albums
        FROM videos v
        JOIN video_locations vl ON vl.video_id = v.id
@@ -91,7 +92,7 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
        LEFT JOIN takeout_location_albums a ON a.location_id = avl.id
        WHERE v.excluded = 0
        GROUP BY v.id
-       HAVING onDrive = 1 OR inTakeout = 1 OR hasUnverified = 1
+       HAVING onDrive = 1 OR inTakeout = 1 OR hasUnverifiedDrive = 1 OR hasUnverifiedTakeout = 1
        ORDER BY title COLLATE NOCASE, v.id`,
     )
     .all() as {
@@ -99,7 +100,8 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
     title: string;
     onDrive: number;
     inTakeout: number;
-    hasUnverified: number;
+    hasUnverifiedDrive: number;
+    hasUnverifiedTakeout: number;
     albums: string;
   }[];
   const both: ConsolidationItem[] = [];
@@ -108,13 +110,20 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
   const unverified: ConsolidationItem[] = [];
   for (const row of rows) {
     const parsed = JSON.parse(row.albums) as (string | null)[];
+    const hasUnverified = Boolean(row.hasUnverifiedDrive || row.hasUnverifiedTakeout);
     const item: ConsolidationItem = {
       videoId: row.id,
       title: row.title,
       albumNames: parsed.filter((name): name is string => typeof name === 'string').sort(),
-      wouldNeedCopying: Boolean(row.inTakeout && !row.onDrive),
+      wouldNeedCopying:
+        !row.onDrive && !row.inTakeout && hasUnverified
+          ? null
+          : row.inTakeout && !row.onDrive && row.hasUnverifiedDrive
+            ? null
+            : Boolean(row.inTakeout && !row.onDrive),
+      hasUnverifiedCopies: hasUnverified,
     };
-    if (!row.onDrive && !row.inTakeout && row.hasUnverified) unverified.push(item);
+    if (!row.onDrive && !row.inTakeout && hasUnverified) unverified.push(item);
     else if (row.onDrive && row.inTakeout) both.push(item);
     else if (row.onDrive) driveOnly.push(item);
     else googleOnly.push(item);

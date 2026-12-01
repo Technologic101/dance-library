@@ -255,8 +255,10 @@ export type ConsolidationItem = {
   videoId: string;
   title: string;
   albumNames: string[];
-  /** Reporting flag only. This slice never copies a file. */
-  wouldNeedCopying: boolean;
+  /** Reporting flag only. Null means an unverified location makes the answer unknown. */
+  wouldNeedCopying: boolean | null;
+  /** A location exists whose identity could not be verified, even if another copy was verified. */
+  hasUnverifiedCopies: boolean;
 };
 export type ConsolidationReport = {
   counts: { both: number; driveOnly: number; googleOnly: number; unverified: number };

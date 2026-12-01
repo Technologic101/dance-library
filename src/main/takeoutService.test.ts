@@ -93,6 +93,60 @@ function deps(): ScanDeps {
 }
 
 describe('Google Photos Takeout import and consolidation', () => {
+  it('marks unknown copy need and reports unverified sibling locations', async () => {
+    const root = fixture();
+    const drive = path.join(root, 'drive');
+    const takeout = path.join(root, 'takeout');
+    write(path.join(drive, 'shared.mp4'), 'shared');
+    write(path.join(takeout, 'shared.mp4'), 'shared');
+    write(path.join(takeout, 'unknown.mp4'), 'unknown');
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const service = createLibraryService(db, path.join(root, 'thumbs'), deps());
+    await service.addPaths([drive]);
+    await service.importTakeout(takeout);
+    db.prepare(
+      `UPDATE video_locations SET identity_verified = 0
+       WHERE filename IN ('shared.mp4', 'unknown.mp4') AND library_id IN
+         (SELECT id FROM libraries WHERE source_kind = 'takeout')`,
+    ).run();
+
+    const report = service.consolidationReport();
+    expect(report.driveOnly[0]).toMatchObject({
+      title: 'shared.mp4',
+      wouldNeedCopying: false,
+      hasUnverifiedCopies: true,
+    });
+    expect(report.unverified[0]).toMatchObject({
+      title: 'unknown.mp4',
+      wouldNeedCopying: null,
+      hasUnverifiedCopies: true,
+    });
+  });
+
+  it('marks copy need unknown when a Google-only item has an unverified drive location', async () => {
+    const root = fixture();
+    const drive = path.join(root, 'drive');
+    const takeout = path.join(root, 'takeout');
+    write(path.join(drive, 'shared.mp4'), 'shared');
+    write(path.join(takeout, 'shared.mp4'), 'shared');
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const service = createLibraryService(db, path.join(root, 'thumbs'), deps());
+    await service.addPaths([drive]);
+    await service.importTakeout(takeout);
+    db.prepare(
+      `UPDATE video_locations SET identity_verified = 0
+       WHERE library_id IN (SELECT id FROM libraries WHERE source_kind = 'folder')`,
+    ).run();
+
+    expect(service.consolidationReport().googleOnly[0]).toMatchObject({
+      title: 'shared.mp4',
+      wouldNeedCopying: null,
+      hasUnverifiedCopies: true,
+    });
+  });
+
   it('reconciles a drive fixture, reads naming variants, and rescans idempotently', async () => {
     const root = fixture();
     const drive = path.join(root, 'drive');
