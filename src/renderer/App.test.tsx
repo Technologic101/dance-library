@@ -295,6 +295,16 @@ function api(overrides: Partial<NonNullable<typeof window.danceLibrary>> = {}) {
       googleOnly: [],
       unverified: [],
     }),
+    getManagedLibraryPath: async () => '/app-data/Managed Library',
+    setManagedLibraryPath: async (folder) => folder,
+    buildCopyDryRunPlan: async () => ({
+      libraryPath: '/app-data/Managed Library',
+      candidates: [],
+      skips: [],
+      totalBytes: 0,
+      freeBytes: 1_000_000,
+      hasEnoughSpace: true,
+    }),
     onScanProgress: () => () => {},
     getPlaybackSource: async () => ({
       status: 'ready' as const,

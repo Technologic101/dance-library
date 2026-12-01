@@ -23,6 +23,7 @@ import { createScanDeps } from './indexer/fsDeps';
 import { createRepository, type CatalogRepository } from './indexer/repository';
 import { emptyScanSummary, mergeScanSummary, scanLibrary, type ScanDeps } from './indexer/scan';
 import { applyTakeoutMetadata, consolidationReport, takeoutResult } from './takeoutService';
+import { createCopyPlanner, persistTakeoutSnapshot, type PlannerFs } from './copyPlanner';
 
 type ScanListener = (progress: ScanProgress) => void;
 
@@ -35,9 +36,12 @@ export function createLibraryService(
   db: Database.Database,
   thumbsDir: string,
   deps: ScanDeps = createScanDeps(thumbsDir),
+  userDataPath: string = path.dirname(thumbsDir),
+  plannerFs?: PlannerFs,
 ) {
   const repo = createRepository(db);
   const editor = createCatalogEditor(db);
+  const planner = createCopyPlanner(db, userDataPath, plannerFs);
   let gate: Promise<void> = Promise.resolve();
 
   function enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -213,12 +217,25 @@ export function createLibraryService(
         }
         const scan = await scanLibrary(db, library.id, deps, { thumbsDir, onProgress });
         const metadata = await applyTakeoutMetadataIfOnline(library.id);
+        await persistTakeoutSnapshot(db, library.id, resolved, deps.fullHash);
         return takeoutResult(library.id, scan, metadata, consolidationReport(db));
       });
     },
 
     consolidationReport(): ConsolidationReport {
       return consolidationReport(db);
+    },
+
+    getManagedLibraryPath(): string {
+      return planner.getLibraryPath();
+    },
+
+    setManagedLibraryPath(folder: string): string {
+      return planner.setLibraryPath(folder);
+    },
+
+    buildCopyDryRunPlan() {
+      return planner.buildPlan();
     },
 
     scanAll(onProgress?: ScanListener): Promise<ScanSummary> {

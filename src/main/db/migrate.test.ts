@@ -104,7 +104,9 @@ describe('applyMigrations', () => {
 
 describe('migrate', () => {
   it('ships a contiguous list and applies it', () => {
-    expect(migrations.map((migration) => migration.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(migrations.map((migration) => migration.id)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+    ]);
     expect(migrations[0]?.name).toBe('001_init');
     expect(migrations[1]?.name).toBe('002_catalog');
     expect(migrations[2]?.name).toBe('003_content_identity');
@@ -115,6 +117,7 @@ describe('migrate', () => {
     expect(migrations[7]?.name).toBe('008_practice_player');
     expect(migrations[8]?.name).toBe('009_takeout');
     expect(migrations[9]?.name).toBe('010_location_verification');
+    expect(migrations[10]?.name).toBe('011_copy_planning');
     const db = openMemory();
     expect(migrate(db)).toEqual([
       '001_init',
@@ -127,6 +130,7 @@ describe('migrate', () => {
       '008_practice_player',
       '009_takeout',
       '010_location_verification',
+      '011_copy_planning',
     ]);
     expect(migrate(db)).toEqual([]);
   });
@@ -153,7 +157,7 @@ describe('migrate', () => {
                '2020-01-02T00:00:00.000Z', 'z', 'z')`,
     ).run();
 
-    expect(migrate(db)).toEqual(['010_location_verification']);
+    expect(migrate(db)).toEqual(['010_location_verification', '011_copy_planning']);
     expect(
       db
         .prepare(
@@ -185,7 +189,7 @@ describe('migrate', () => {
               ('hashed-location', 'hashed', 'folder', '/videos/b.mp4', '/videos/b.mp4', 'b.mp4', 't', 't')`,
     ).run();
 
-    expect(migrate(db)).toEqual(['010_location_verification']);
+    expect(migrate(db)).toEqual(['010_location_verification', '011_copy_planning']);
     expect(
       db.prepare(`SELECT id, identity_verified AS verified FROM video_locations ORDER BY id`).all(),
     ).toEqual([

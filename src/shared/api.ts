@@ -36,6 +36,9 @@ export const IpcChannels = {
   setPlaylistEntryLoop: 'playlist-entries:loop',
   importTakeout: 'takeout:import',
   consolidationReport: 'takeout:report',
+  getManagedLibraryPath: 'copy-planner:library-path:get',
+  setManagedLibraryPath: 'copy-planner:library-path:set',
+  buildCopyDryRunPlan: 'copy-planner:build',
 } as const;
 
 export type DatabaseHealth = {
@@ -277,6 +280,30 @@ export type TakeoutImportResult = {
   report: ConsolidationReport;
 };
 
+export type CopyPlanReason =
+  | 'google-only'
+  | 'temp-only'
+  | 'verified-durable-copy'
+  | 'identical-destination'
+  | 'identical-verified-copy'
+  | 'snapshot-hit'
+  | 'verification-unknown';
+export type CopyPlanItem = {
+  videoId: string;
+  sourcePath: string;
+  plannedDestination: string;
+  sizeBytes: number;
+  reason: CopyPlanReason;
+};
+export type CopyDryRunPlan = {
+  libraryPath: string;
+  candidates: CopyPlanItem[];
+  skips: CopyPlanItem[];
+  totalBytes: number;
+  freeBytes: number;
+  hasEnoughSpace: boolean;
+};
+
 export type SkippedFolder = {
   path: string;
   message: string;
@@ -353,6 +380,10 @@ export type DanceLibraryApi = {
   /** Picks one already-extracted Google Takeout folder and indexes it in place. */
   importTakeout: () => Promise<TakeoutImportResult | null>;
   getConsolidationReport: () => Promise<ConsolidationReport>;
+  getManagedLibraryPath: () => Promise<string>;
+  setManagedLibraryPath: (folder: string) => Promise<string>;
+  /** Read-only: computes destinations and space requirements; never copies media. */
+  buildCopyDryRunPlan: () => Promise<CopyDryRunPlan>;
   onScanProgress: (listener: (progress: ScanProgress) => void) => () => void;
   getPlaybackSource: (videoId: string) => Promise<PlaybackSource>;
   listBookmarks: (videoId: string) => Promise<Bookmark[]>;

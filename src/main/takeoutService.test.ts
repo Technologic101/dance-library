@@ -110,6 +110,12 @@ describe('Google Photos Takeout import and consolidation', () => {
        WHERE filename IN ('shared.mp4', 'unknown.mp4') AND library_id IN
          (SELECT id FROM libraries WHERE source_kind = 'takeout')`,
     ).run();
+    // Model a verified durable drive without writing outside the test temp directory.
+    db.prepare(
+      `UPDATE video_locations SET path = '/Volumes/Dance Archive/shared.mp4'
+       WHERE filename = 'shared.mp4' AND library_id IN
+         (SELECT id FROM libraries WHERE source_kind = 'folder')`,
+    ).run();
 
     const report = service.consolidationReport();
     expect(report.driveOnly[0]).toMatchObject({
@@ -147,7 +153,7 @@ describe('Google Photos Takeout import and consolidation', () => {
     });
   });
 
-  it('keeps a Google-only copy need known when only a Takeout sibling is unverified', async () => {
+  it('keeps a Google-only copy need unknown when a Takeout sibling is unverified', async () => {
     const root = fixture();
     const takeout = path.join(root, 'takeout');
     write(path.join(takeout, 'known.mp4'), 'known');
@@ -167,7 +173,7 @@ describe('Google Photos Takeout import and consolidation', () => {
 
     expect(service.consolidationReport().googleOnly[0]).toMatchObject({
       title: 'known.mp4',
-      wouldNeedCopying: true,
+      wouldNeedCopying: null,
       hasUnverifiedCopies: true,
       unverifiedSources: ['takeout'],
     });
@@ -214,7 +220,8 @@ describe('Google Photos Takeout import and consolidation', () => {
     });
     expect(first.report.both[0]?.title).toBe('shared.mp4');
     expect(first.report.googleOnly.every((item) => item.wouldNeedCopying)).toBe(true);
-    expect(first.report.driveOnly.every((item) => !item.wouldNeedCopying)).toBe(true);
+    // Test fixtures live under the OS temp directory, so the drive-only file is not durable.
+    expect(first.report.driveOnly.every((item) => item.wouldNeedCopying)).toBe(true);
     expect(first.report.googleOnly.map((item) => item.albumNames)).toEqual([
       ['Friday Zouk Classes'],
       ['Friday Zouk Classes'],
