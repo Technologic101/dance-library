@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openCatalog } from './db/catalog';
 import { createLibraryService } from './libraryService';
 import { walkLibrary, walkVideos } from './indexer/walk';
@@ -13,6 +13,7 @@ const roots: string[] = [];
 const databases: Database.Database[] = [];
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const db of databases.splice(0)) db.close();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
@@ -259,17 +260,17 @@ describe('Google Photos Takeout import and consolidation', () => {
     expect(byName.get('dance-edited.mp4')?.date).toBe('2024-01-05T03:04:05.000Z');
   });
 
-  it('chooses deterministically between equally good exact sidecars', async () => {
+  it('chooses deterministically between equally scored titled sidecars', async () => {
     const root = fixture();
     const takeout = path.join(root, 'takeout');
     write(path.join(takeout, 'clip.mp4'), 'clip');
     write(
-      path.join(takeout, 'clip.mp4.json'),
-      JSON.stringify({ photoTakenTime: { timestamp: '1704164645' } }),
+      path.join(takeout, 'a.json'),
+      JSON.stringify({ title: 'clip.mp4', photoTakenTime: { timestamp: '1704164645' } }),
     );
     write(
-      path.join(takeout, 'clip.mp4.supplemental-metadata.json'),
-      JSON.stringify({ photoTakenTime: { timestamp: '1704251045' } }),
+      path.join(takeout, 'b.json'),
+      JSON.stringify({ title: 'clip.mp4', photoTakenTime: { timestamp: '1704251045' } }),
     );
     const db = openCatalog(path.join(root, 'catalog.sqlite'));
     databases.push(db);
@@ -279,6 +280,30 @@ describe('Google Photos Takeout import and consolidation', () => {
     expect(db.prepare(`SELECT captured_at AS date FROM videos`).get()).toEqual({
       date: '2024-01-02T03:04:05.000Z',
     });
+  });
+
+  it('yields while building indexes and resolving a tie group', async () => {
+    const root = fixture();
+    const takeout = path.join(root, 'takeout');
+    write(path.join(takeout, 'clip.mp4'), 'clip');
+    for (const [name, timestamp] of [
+      ['a.json', '1704164645'],
+      ['b.json', '1704251045'],
+    ])
+      write(
+        path.join(takeout, name),
+        JSON.stringify({ title: 'clip.mp4', photoTakenTime: { timestamp } }),
+      );
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const service = createLibraryService(db, path.join(root, 'thumbs'), deps());
+    let clock = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => (clock += 11));
+    const immediate = vi.spyOn(global, 'setImmediate');
+
+    await service.importTakeout(takeout);
+
+    expect(immediate.mock.calls.length).toBeGreaterThanOrEqual(4);
   });
 
   it('does not record container or year folders without album metadata', async () => {
@@ -633,6 +658,26 @@ describe('Google Photos Takeout import and consolidation', () => {
       'Зук.mp4': '2024-01-03T03:04:05.000Z',
       'Aula é.mp4': '2024-01-04T03:04:05.000Z',
       'Aula ü.mp4': '2024-01-05T03:04:05.000Z',
+    });
+  });
+
+  it('matches a decomposed sidecar name to an NFC video name', async () => {
+    const root = fixture();
+    const takeout = path.join(root, 'takeout');
+    const videoName = 'Caf\u00e9.mp4';
+    const decomposedName = 'Cafe\u0301.mp4';
+    write(path.join(takeout, videoName), 'clip');
+    write(
+      path.join(takeout, `${decomposedName}.json`),
+      JSON.stringify({ photoTakenTime: { timestamp: '1704164645' } }),
+    );
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const service = createLibraryService(db, path.join(root, 'thumbs'), deps());
+
+    expect((await service.importTakeout(takeout)).sidecarsRead).toBe(1);
+    expect(db.prepare(`SELECT captured_at AS date FROM videos`).get()).toEqual({
+      date: '2024-01-02T03:04:05.000Z',
     });
   });
 

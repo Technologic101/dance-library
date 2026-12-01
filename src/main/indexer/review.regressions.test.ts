@@ -145,7 +145,7 @@ const original: FakeFile = {
 };
 
 describe('review regressions', () => {
-  it('reports a new file hash failure as an error without cataloging it', async () => {
+  it('catalogs a new hash failure as unverified and verifies it on retry', async () => {
     const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
     databases.push(db);
     addLibrary(db);
@@ -164,8 +164,38 @@ describe('review regressions', () => {
     });
 
     expect(summary).toMatchObject({ added: 0, errors: 1 });
-    expect(finalMessage).toMatch(/1 errors/);
-    expect(db.prepare(`SELECT COUNT(*) AS count FROM videos`).get()).toEqual({ count: 0 });
+    expect(finalMessage).toMatch(/1 error\./);
+    expect(
+      db
+        .prepare(
+          `SELECT v.content_hash AS hash, v.metadata_error AS error,
+                  vl.identity_verified AS verified
+           FROM videos v JOIN video_locations vl ON vl.video_id = v.id`,
+        )
+        .get(),
+    ).toEqual({ hash: null, error: 'EBUSY', verified: 0 });
+    expect(consolidationReport(db).counts).toEqual({
+      both: 0,
+      driveOnly: 0,
+      googleOnly: 0,
+      unverified: 1,
+    });
+
+    const videoId = (db.prepare(`SELECT id FROM videos`).get() as { id: string }).id;
+    const recovered = largeDeps({ directories: ['D:\\dance'], files: [original] });
+    recovered.thumbs.add(`${videoId}.jpg`);
+    expect(await scanLibrary(db, 'lib', recovered.deps, { thumbsDir: tempDir() })).toMatchObject({
+      errors: 0,
+    });
+    expect(
+      db
+        .prepare(
+          `SELECT v.content_hash AS hash, v.metadata_error AS error,
+                  vl.identity_verified AS verified
+           FROM videos v JOIN video_locations vl ON vl.video_id = v.id`,
+        )
+        .get(),
+    ).toEqual({ hash: original.hash, error: null, verified: 1 });
   });
 
   it('keeps an offline library offline when its root is unreadable', async () => {
@@ -235,6 +265,15 @@ describe('review regressions', () => {
     });
     failed.thumbs.add(`${kept}.jpg`);
     await scanLibrary(db, 'lib', failed.deps, { thumbsDir: tempDir() });
+    expect(
+      db
+        .prepare(
+          `SELECT v.content_hash AS hash, vl.identity_verified AS verified
+           FROM videos v JOIN video_locations vl ON vl.video_id = v.id
+           WHERE vl.path = ?`,
+        )
+        .get(copy.path),
+    ).toEqual({ hash: null, verified: 0 });
 
     const recovered = largeDeps({ directories: ['D:\\dance'], files: [original, copy] });
     recovered.thumbs.add(`${kept}.jpg`);
@@ -248,6 +287,57 @@ describe('review regressions', () => {
     expect(videos).toEqual([{ id: kept, excluded: 1, title: 'Not dance' }]);
     const paths = db.prepare(`SELECT path FROM video_locations ORDER BY path`).all();
     expect(paths).toEqual([{ path: 'D:\\dance\\copy.mp4' }, { path: 'D:\\dance\\lesson.mp4' }]);
+  });
+
+  it('keeps an equal-rank date from a present supplier through hash failure and recovery', async () => {
+    const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
+    databases.push(db);
+    db.prepare(
+      `INSERT INTO libraries (id, path, label, created_at, updated_at)
+       VALUES ('lib', 'D:\\dance', 'dance', 't', 't'),
+              ('other', 'D:\\other', 'other', 't', 't')`,
+    ).run();
+    const supplier = { ...original };
+    const other = { ...original, path: 'D:\\other\\lesson.mp4', fileId: '2' };
+    const roots = ['D:\\dance', 'D:\\other'];
+    const withTimes = (files: FakeFile[], failed = new Set<string>()) => {
+      const scan = largeDeps({ directories: roots, files, failHash: failed });
+      const stat = scan.deps.stat;
+      scan.deps.stat = async (filePath) => {
+        const value = await stat(filePath);
+        if (filePath === supplier.path) value.mtime = new Date('2019-01-01T00:00:00.000Z');
+        if (filePath === other.path) value.mtime = new Date('2023-01-01T00:00:00.000Z');
+        return value;
+      };
+      return scan;
+    };
+
+    const first = withTimes([supplier, other]);
+    await scanLibrary(db, 'lib', first.deps, { thumbsDir: tempDir() });
+    const videoId = (db.prepare(`SELECT id FROM videos`).get() as { id: string }).id;
+    first.thumbs.add(`${videoId}.jpg`);
+    await scanLibrary(db, 'other', first.deps, { thumbsDir: tempDir() });
+
+    const changedSupplier = { ...supplier, mtimeNs: '20' };
+    const failed = withTimes([changedSupplier, other], new Set([supplier.path]));
+    failed.thumbs.add(`${videoId}.jpg`);
+    await scanLibrary(db, 'lib', failed.deps, { thumbsDir: tempDir() });
+    await scanLibrary(db, 'other', failed.deps, { thumbsDir: tempDir() });
+    expect(
+      db
+        .prepare(`SELECT captured_at AS date, captured_at_location_id AS supplier FROM videos`)
+        .get(),
+    ).toEqual({
+      date: '2019-01-01T00:00:00.000Z',
+      supplier: expect.any(String),
+    });
+
+    const recovered = withTimes([changedSupplier, other]);
+    recovered.thumbs.add(`${videoId}.jpg`);
+    await scanLibrary(db, 'lib', recovered.deps, { thumbsDir: tempDir() });
+    expect(db.prepare(`SELECT captured_at AS date FROM videos`).get()).toEqual({
+      date: '2019-01-01T00:00:00.000Z',
+    });
   });
 
   it('keeps the confirmed location fingerprint until a failed replacement hash succeeds', async () => {

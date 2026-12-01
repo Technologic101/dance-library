@@ -135,8 +135,9 @@ describe('migrate', () => {
     const db = openMemory();
     applyMigrations(db, migrations.slice(0, 9));
     db.prepare(
-      `INSERT INTO libraries (id, path, label, created_at, updated_at)
-       VALUES ('lib', '/videos', 'videos', 't', 't')`,
+      `INSERT INTO libraries (id, path, label, source_kind, created_at, updated_at)
+       VALUES ('takeout', '/takeout', 'takeout', 'takeout', 't', 't'),
+              ('folder', '/videos', 'videos', 'folder', 't', 't')`,
     ).run();
     db.prepare(
       `INSERT INTO videos (id, captured_at, captured_at_source, created_at, updated_at)
@@ -145,8 +146,10 @@ describe('migrate', () => {
     db.prepare(
       `INSERT INTO video_locations
        (id, video_id, library_id, path, path_key, filename, file_modified_at, created_at, updated_at)
-       VALUES ('location', 'video', 'lib', '/videos/clip.mp4', '/videos/clip.mp4', 'clip.mp4',
-               '2020-01-02T00:00:00.000Z', 't', 't')`,
+       VALUES ('takeout-location', 'video', 'takeout', '/takeout/clip.mp4', '/takeout/clip.mp4', 'clip.mp4',
+               '2020-01-02T00:00:00.000Z', 'a', 'a'),
+              ('folder-location', 'video', 'folder', '/videos/clip.mp4', '/videos/clip.mp4', 'clip.mp4',
+               '2020-01-02T00:00:00.000Z', 'z', 'z')`,
     ).run();
 
     expect(migrate(db)).toEqual(['010_location_verification']);
@@ -156,7 +159,10 @@ describe('migrate', () => {
           `SELECT vl.identity_verified AS verified, v.captured_at_location_id AS supplier
            FROM video_locations vl JOIN videos v ON v.id = vl.video_id`,
         )
-        .get(),
-    ).toEqual({ verified: 1, supplier: 'location' });
+        .all(),
+    ).toEqual([
+      { verified: 1, supplier: 'folder-location' },
+      { verified: 1, supplier: 'folder-location' },
+    ]);
   });
 });

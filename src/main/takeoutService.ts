@@ -177,7 +177,7 @@ function takeoutDate(json: JsonObject): TakeoutDate {
 
 type NamedPart = { stem: string; ext: string; duplicate: number };
 
-type SidecarPart = NamedPart & { base: string; truncated: boolean; outerDuplicate: number };
+type SidecarPart = NamedPart & { outerDuplicate: number };
 
 function mediaPart(name: string): NamedPart | null {
   const parsed = path.parse(name);
@@ -198,8 +198,6 @@ function sidecarPart(name: string): SidecarPart | null {
     duplicate = outerDuplicate;
     base = base.slice(0, trailing.index);
   }
-  const rawBase = base;
-  const truncated = rawBase.length === 46;
   base = base.replace(/\.supplemental-[a-z-]*$/i, '');
   // Google truncates the whole sidecar name, sometimes in the middle of
   // "supplemental-metadata". Recover the media extension before that suffix.
@@ -220,7 +218,7 @@ function sidecarPart(name: string): SidecarPart | null {
   // present, an inner number is part of the user's original filename.
   if (!trailing && beforeExtension[2] != null) duplicate = Number(beforeExtension[2]);
   const stem = trailing && beforeExtension[2] != null ? parsed.name : beforeExtension[1]!;
-  return { stem, ext: parsed.ext, duplicate, base: rawBase, truncated, outerDuplicate };
+  return { stem, ext: parsed.ext, duplicate, outerDuplicate };
 }
 
 async function matchSidecars(files: string[]): Promise<Map<string, string>> {
@@ -277,7 +275,9 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
       group.push(sidecar);
       candidateIndex.set(`${sidecar.duplicate}:${key}`, group);
     };
+    let lastYield = Date.now();
     for (const sidecar of sidecars) {
+      lastYield = await yieldIfElapsed(lastYield);
       indexCandidate(`raw:${sidecar.normalizedBase}`, sidecar);
       if (sidecar.normalizedMediaBase)
         indexCandidate(`media:${sidecar.normalizedMediaBase}`, sidecar);
@@ -295,12 +295,9 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
       }
     }
     const proposals: { video: string; sidecar: string; score: number }[] = [];
-    let lastYield = Date.now();
+    lastYield = Date.now();
     for (const video of videos) {
-      if (Date.now() - lastYield >= 10) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        lastYield = Date.now();
-      }
+      lastYield = await yieldIfElapsed(lastYield);
       const videoName = path.basename(video);
       const part = mediaPart(videoName);
       if (!part) continue;
@@ -351,45 +348,48 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
       proposals,
       (item) => `${item.sidecar}\0${item.score}`,
     );
+    const preferredSidecarVideo = new Map<string, string | null>();
+    lastYield = Date.now();
+    for (const [key, tied] of proposalsBySidecarScore) {
+      lastYield = await yieldIfElapsed(lastYield);
+      if (tied.length < 2) continue;
+      const original = tied.find((candidate) => {
+        const candidateName = normalizedName(path.basename(candidate.video));
+        return tied.every(
+          (other) =>
+            other === candidate ||
+            normalizedName(editedSiblingName(path.basename(other.video)) ?? '') === candidateName,
+        );
+      });
+      preferredSidecarVideo.set(key, original?.video ?? null);
+    }
+    for (const tied of proposalsByVideoScore.values())
+      tied.sort((a, b) => a.sidecar.localeCompare(b.sidecar));
     const usedVideos = new Set<string>();
     const usedSidecars = new Set<string>();
     const ambiguousVideos = new Set<string>();
+    lastYield = Date.now();
     for (const proposal of proposals) {
+      lastYield = await yieldIfElapsed(lastYield);
       if (
         usedVideos.has(proposal.video) ||
         ambiguousVideos.has(proposal.video) ||
         usedSidecars.has(proposal.sidecar)
       )
         continue;
-      const videoTies = (
-        proposalsByVideoScore.get(`${proposal.video}\0${proposal.score}`) ?? []
-      ).filter((other) => !usedSidecars.has(other.sidecar));
-      const sidecarTies = (
-        proposalsBySidecarScore.get(`${proposal.sidecar}\0${proposal.score}`) ?? []
-      ).filter((other) => !usedVideos.has(other.video));
+      const videoTies = proposalsByVideoScore.get(`${proposal.video}\0${proposal.score}`) ?? [];
       // Stable filename ordering resolves equally good exports instead of
       // dropping metadata entirely.
       if (videoTies.length > 1) {
-        const preferred = videoTies.sort((a, b) => a.sidecar.localeCompare(b.sidecar))[0];
+        const preferred = videoTies.find((item) => !usedSidecars.has(item.sidecar));
         if (preferred !== proposal) continue;
       }
-      if (sidecarTies.length > 1) {
-        const tied = sidecarTies;
-        const original = tied.find((candidate) => {
-          const candidateName = normalizedName(path.basename(candidate.video));
-          return tied.every(
-            (other) =>
-              other === candidate ||
-              normalizedName(editedSiblingName(path.basename(other.video)) ?? '') === candidateName,
-          );
-        });
-        if (original) {
-          if (proposal !== original) continue;
-        } else {
-          ambiguousVideos.add(proposal.video);
-          continue;
-        }
+      const preferredVideo = preferredSidecarVideo.get(`${proposal.sidecar}\0${proposal.score}`);
+      if (preferredVideo === null) {
+        ambiguousVideos.add(proposal.video);
+        continue;
       }
+      if (preferredVideo !== undefined && proposal.video !== preferredVideo) continue;
       result.set(proposal.video, proposal.sidecar);
       usedVideos.add(proposal.video);
       usedSidecars.add(proposal.sidecar);
@@ -404,6 +404,12 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
     }
   }
   return result;
+}
+
+async function yieldIfElapsed(lastYield: number): Promise<number> {
+  if (Date.now() - lastYield < 10) return lastYield;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  return Date.now();
 }
 
 function editedSiblingName(name: string): string | null {

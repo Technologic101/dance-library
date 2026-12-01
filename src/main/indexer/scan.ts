@@ -409,7 +409,6 @@ async function indexFile(
   }
 
   const boundVideo = location ? repo.getVideo(location.videoId) : currentVideo;
-  if (hashError && !boundVideo) return 'errors';
   if (hashError && location && boundVideo) {
     // A failed read says nothing about the file's new identity. Keep the last
     // confirmed location fingerprint and every video field so the changed file
@@ -506,8 +505,8 @@ async function indexFile(
       target.metadataCreatedAt,
     );
     const supplierPresent = supplierLocation
-      ? supplierLocation.presence === 'present' && supplierLocation.identityVerified === 1
-      : oldFileTimeLocation?.presence === 'present' && oldFileTimeLocation.identityVerified === 1;
+      ? supplierLocation.presence === 'present'
+      : oldFileTimeLocation?.presence === 'present';
     const reindexingSupplier =
       location != null &&
       (location.id === target.capturedAtLocationId || location.id === oldFileTimeLocation?.id);
@@ -584,12 +583,22 @@ async function indexFile(
     if (existed) repo.updateVideoTechnical(videoWrite);
     else repo.insertVideo(videoWrite);
 
-    const write = locationWrite(locationId, videoId, input, stat, filename, deps, kept?.volumeId);
+    const write = locationWrite(
+      locationId,
+      videoId,
+      input,
+      stat,
+      filename,
+      deps,
+      kept?.volumeId,
+      hashError ? 0 : 1,
+    );
     if (location || moved) repo.updateLocation(write);
     else repo.insertLocation(write);
     input.seen.add(locationId);
 
-    if (!existed && !location && !moved) outcome = 'added';
+    if (hashError) outcome = 'errors';
+    else if (!existed && !location && !moved) outcome = 'added';
     else if (!location && !moved) outcome = 'linked';
     else if (location && location.videoId !== videoId) outcome = 'linked';
     else if (hashChanged && !plan.keepId) outcome = 'added';
@@ -987,7 +996,10 @@ function running(
 }
 
 function finishedMessage(label: string, summary: ScanSummary): string {
-  return `${label}: ${summary.added} new, ${summary.linked} copies, ${summary.updated} updated, ${summary.unchanged} unchanged, ${summary.missing} missing, ${summary.errors} errors.`;
+  const errors = summary.errors
+    ? `, ${summary.errors} ${summary.errors === 1 ? 'error' : 'errors'}`
+    : '';
+  return `${label}: ${summary.added} new, ${summary.linked} copies, ${summary.updated} updated, ${summary.unchanged} unchanged, ${summary.missing} missing${errors}.`;
 }
 
 function emit(
