@@ -1,4 +1,5 @@
 :root {
+  --accent: #3567a8;
   color: #f4efe9;
   background: #1b1614;
   font-family: 'Segoe UI', 'Helvetica Neue', sans-serif;
@@ -542,6 +543,24 @@ h2 {
 .report-bucket li p {
   margin: 0.25rem 0 0;
   color: #d9cfc6;
+}
+
+.import-summary {
+  border-left: 0.25rem solid var(--accent, #3567a8);
+  padding: 0.55rem 0.75rem;
+}
+
+.import-summary-incomplete {
+  border-left-color: #a65a00;
+  background: #302719;
+  color: #ffd28c;
+}
+.report-stale {
+  border: 1px solid #9a6c2f;
+  border-radius: 8px;
+  background: #302719;
+  color: #ffd28c;
+  padding: 0.65rem 0.8rem;
 }
 .report-buckets {
   display: grid;

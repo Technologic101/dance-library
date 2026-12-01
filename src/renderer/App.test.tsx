@@ -7,8 +7,10 @@ import type {
   BulkVideoUpdate,
   CatalogFacets,
   ConsolidationReport,
+  DanceLibraryApi,
   LibrarySummary,
   PlaylistEntry,
+  TakeoutImportResult,
   VideoDetails,
   VideoListItem,
   VideoUpdate,
@@ -111,6 +113,7 @@ const consolidationReport: ConsolidationReport = {
       albumNames: ['Weekend workshops'],
       wouldNeedCopying: false,
       hasUnverifiedCopies: true,
+      unverifiedSources: ['takeout'],
     },
   ],
   driveOnly: [
@@ -120,6 +123,7 @@ const consolidationReport: ConsolidationReport = {
       albumNames: [],
       wouldNeedCopying: false,
       hasUnverifiedCopies: false,
+      unverifiedSources: [],
     },
     {
       videoId: 'drive-2',
@@ -127,6 +131,7 @@ const consolidationReport: ConsolidationReport = {
       albumNames: [],
       wouldNeedCopying: false,
       hasUnverifiedCopies: false,
+      unverifiedSources: [],
     },
   ],
   googleOnly: [
@@ -136,6 +141,7 @@ const consolidationReport: ConsolidationReport = {
       albumNames: ['Lisbon Socials', 'Favorites'],
       wouldNeedCopying: true,
       hasUnverifiedCopies: false,
+      unverifiedSources: [],
     },
     {
       videoId: 'google-2',
@@ -143,6 +149,7 @@ const consolidationReport: ConsolidationReport = {
       albumNames: [],
       wouldNeedCopying: true,
       hasUnverifiedCopies: false,
+      unverifiedSources: [],
     },
     {
       videoId: 'google-3',
@@ -150,6 +157,7 @@ const consolidationReport: ConsolidationReport = {
       albumNames: [],
       wouldNeedCopying: null,
       hasUnverifiedCopies: true,
+      unverifiedSources: ['drive'],
     },
   ],
   unverified: [
@@ -159,8 +167,27 @@ const consolidationReport: ConsolidationReport = {
       albumNames: [],
       wouldNeedCopying: null,
       hasUnverifiedCopies: true,
+      unverifiedSources: ['takeout'],
     },
   ],
+};
+
+const takeoutResult: TakeoutImportResult = {
+  libraryId: 'takeout',
+  scan: {
+    libraries: 1,
+    discovered: 1,
+    added: 1,
+    updated: 0,
+    unchanged: 0,
+    linked: 0,
+    missing: 0,
+    offline: 0,
+    errors: 0,
+  },
+  sidecarsRead: 0,
+  albumReferences: 0,
+  report: consolidationReport,
 };
 
 function apiDetails(id: string): VideoDetails {
@@ -398,21 +425,33 @@ describe('App', () => {
     });
 
     expect(await screen.findByRole('heading', { name: 'Consolidation report' })).toBeTruthy();
-    for (const [name, count] of [
-      ['Both', '1'],
-      ['Drive only', '2'],
-      ['Google only', '3'],
-      ['Unverified', '1'],
-    ]) {
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole('heading', { name: 'Consolidation report' }),
+      ),
+    );
+    for (const [name, count, titles] of [
+      ['Both', '1', ['Shared lesson.mp4']],
+      ['Drive only', '2', ['Drive dance.mp4', 'Second drive dance.mp4']],
+      [
+        'Google only',
+        '3',
+        ['Google dance.mp4', 'Second Google dance.mp4', 'Uncertain Google dance.mp4'],
+      ],
+      ['Unverified', '1', ['Unverified dance.mp4']],
+    ] as const) {
       const bucket = screen.getByRole('heading', { name: `${name} ${count}` }).closest('section');
       expect(bucket).toBeTruthy();
       expect(within(bucket!).getByText(count)).toBeTruthy();
+      for (const title of titles) expect(within(bucket!).getByText(title)).toBeTruthy();
     }
     expect(screen.getByText(/Albums: Lisbon Socials · Favorites/)).toBeTruthy();
-    expect(screen.getAllByText('Copy need unknown — identity is unverified.')).toHaveLength(2);
-    expect(screen.getAllByText('Also has an unverified drive or Takeout copy.')).toHaveLength(2);
+    expect(screen.getByText('Copy need unknown — a drive copy is unverified.')).toBeTruthy();
+    expect(screen.getByText('Copy need unknown — identity is unverified.')).toBeTruthy();
+    expect(screen.queryByText('Also has an unverified drive copy.')).toBeNull();
+    expect(screen.getByText(/Also has an unverified Takeout copy\./)).toBeTruthy();
     expect(screen.getByText(/Import summary: 4 files found/).textContent).toContain(
-      'Import summary: 4 files found · 2 sidecars read · 3 albums · 0 errors · 0 offline',
+      'Import summary: 4 files found · 2 sidecars read · 3 album references · 0 errors · 0 offline',
     );
   });
 
@@ -494,6 +533,11 @@ describe('App', () => {
       'alert',
     );
     expect(screen.getByText(/2 errors · 1 offline/)).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole('heading', { name: 'Consolidation report' }),
+      ),
+    );
     expect(importTakeout).toHaveBeenCalledTimes(2);
   });
 
@@ -535,6 +579,196 @@ describe('App', () => {
     expect(getConsolidationReport).toHaveBeenCalledTimes(2);
   });
 
+  it('clears an old import summary after a failed import and after another successful task', async () => {
+    const result = {
+      libraryId: 'takeout',
+      scan: {
+        libraries: 1,
+        discovered: 2,
+        added: 2,
+        updated: 0,
+        unchanged: 0,
+        linked: 0,
+        missing: 0,
+        offline: 1,
+        errors: 0,
+      },
+      sidecarsRead: 1,
+      albumReferences: 1,
+      report: consolidationReport,
+    };
+    const importTakeout = vi
+      .fn<NonNullable<typeof window.danceLibrary>['importTakeout']>()
+      .mockResolvedValueOnce(result)
+      .mockRejectedValueOnce(new Error('Not a Takeout folder'))
+      .mockResolvedValueOnce(result)
+      .mockResolvedValueOnce(null);
+    api({ importTakeout, getConsolidationReport: async () => consolidationReport });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import Takeout folder' }));
+    await screen.findByText(/Import summary: 2 files found/);
+    fireEvent.click(screen.getByRole('button', { name: 'Import Takeout folder' }));
+    await screen.findByText(/Not a Takeout folder/);
+    expect(screen.queryByText(/Import summary:/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Import Takeout folder' }));
+    await screen.findByText(/Import summary: 2 files found/);
+    fireEvent.click(screen.getByRole('button', { name: 'Import Takeout folder' }));
+    await waitFor(() => expect(importTakeout).toHaveBeenCalledTimes(4));
+    expect(screen.getByText(/Import summary: 2 files found/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan all' }));
+    await waitFor(() => expect(screen.queryByText(/Import summary:/)).toBeNull());
+  });
+
+  it('keeps the editor focused when an import finishes and offers the report afterward', async () => {
+    let finishImport!: (value: Awaited<ReturnType<DanceLibraryApi['importTakeout']>>) => void;
+    const importTakeout = vi.fn(
+      () =>
+        new Promise<Awaited<ReturnType<DanceLibraryApi['importTakeout']>>>((resolve) => {
+          finishImport = resolve;
+        }),
+    );
+    const getConsolidationReport = vi.fn(async () => consolidationReport);
+    api({ importTakeout, getConsolidationReport });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import Takeout folder' }));
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    await openEditorAfterSelection();
+    const title = await screen.findByRole('textbox', { name: 'Title' });
+    title.focus();
+    fireEvent.change(title, { target: { value: 'Unsaved title' } });
+    await act(async () =>
+      finishImport({
+        libraryId: 'takeout',
+        scan: {
+          libraries: 1,
+          discovered: 1,
+          added: 1,
+          updated: 0,
+          unchanged: 0,
+          linked: 0,
+          missing: 0,
+          offline: 0,
+          errors: 0,
+        },
+        sidecarsRead: 0,
+        albumReferences: 0,
+        report: consolidationReport,
+      }),
+    );
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Consolidation report' })).toBeNull();
+    expect(document.activeElement).toBe(title);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Open report' }).disabled).toBe(
+      true,
+    );
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Open consolidation report' }).disabled,
+    ).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    const openReport = screen.getByRole('button', { name: 'Open report' });
+    await waitFor(() => expect(document.activeElement).toBe(openReport));
+    fireEvent.click(openReport);
+    expect(await screen.findByText('Google dance.mp4')).toBeTruthy();
+    expect(getConsolidationReport).toHaveBeenCalledOnce();
+  });
+
+  it('refetches a deferred import report after saving an edit', async () => {
+    let finishImport!: (value: TakeoutImportResult) => void;
+    const refreshed = {
+      ...consolidationReport,
+      googleOnly: [{ ...consolidationReport.googleOnly[0]!, title: 'Edited report title' }],
+      counts: { ...consolidationReport.counts, googleOnly: 1 },
+    };
+    const getConsolidationReport = vi.fn(async () => refreshed);
+    api({
+      importTakeout: () => new Promise((resolve) => (finishImport = resolve)),
+      getConsolidationReport,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import Takeout folder' }));
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    await openEditorAfterSelection();
+    const title = await screen.findByRole('textbox', { name: 'Title' });
+    fireEvent.change(title, { target: { value: 'Edited' } });
+    await act(async () => finishImport(takeoutResult));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const openReport = await screen.findByRole('button', { name: 'Open report' });
+    await waitFor(() => expect(openReport.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(openReport);
+    expect(await screen.findByText('Edited report title')).toBeTruthy();
+    expect(getConsolidationReport).toHaveBeenCalledOnce();
+  });
+
+  it('clears a deferred report action after exclusion and from a later unrelated notice', async () => {
+    let finishImport!: (value: TakeoutImportResult) => void;
+    api({
+      importTakeout: () => new Promise((resolve) => (finishImport = resolve)),
+      addLibraries: async () => ({
+        added: [],
+        skipped: [{ path: '/dance', message: 'Already added.' }],
+        scan: null,
+      }),
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import Takeout folder' }));
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    await openEditorAfterSelection();
+    await act(async () => finishImport(takeoutResult));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from library (1)' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Open report' })).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
+    await screen.findByText(/Already added/);
+    expect(screen.queryByRole('button', { name: 'Open report' })).toBeNull();
+  });
+
+  it('restores shortcuts after returning to the catalog and hides report selection from playlists', async () => {
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      listPlaylists: async () => [
+        { id: 'playlist-1', name: 'Practice', createdAt: 'x', updatedAt: 'x' },
+      ],
+    });
+    render(<App />);
+    fireEvent.change(await screen.findByRole('combobox', { name: /Playlist/ }), {
+      target: { value: 'playlist-1' },
+    });
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select lesson-basic.mp4' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open consolidation report' }));
+    await screen.findByRole('heading', { name: 'Consolidation report' });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add selection' }).disabled).toBe(
+      true,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Back to videos' }));
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole('option').some((item) => item.getAttribute('aria-selected') === 'true'),
+      ).toBe(true),
+    );
+  });
+
+  it('marks a report stale after a failed refresh', async () => {
+    const getConsolidationReport = vi
+      .fn()
+      .mockResolvedValueOnce(consolidationReport)
+      .mockRejectedValueOnce(new Error('Report refresh stopped'))
+      .mockResolvedValueOnce(consolidationReport);
+    api({
+      getConsolidationReport,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    await screen.findByRole('heading', { name: 'Consolidation report' });
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan all' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Report refresh stopped');
+    expect(screen.getByRole('status').textContent).toContain('Report data may be out of date');
+    fireEvent.click(screen.getByRole('button', { name: 'Open consolidation report' }));
+    await waitFor(() => expect(screen.queryByText('Report data may be out of date.')).toBeNull());
+    expect(getConsolidationReport).toHaveBeenCalledTimes(3);
+  });
+
   it('moves focus into the report and returns it to the opening button', async () => {
     api({ getConsolidationReport: async () => consolidationReport });
     render(<App />);
@@ -543,8 +777,84 @@ describe('App', () => {
     fireEvent.click(open);
     const heading = await screen.findByRole('heading', { name: 'Consolidation report' });
     await waitFor(() => expect(document.activeElement).toBe(heading));
+    const reopen = screen.getByRole('button', { name: 'Open consolidation report' });
+    reopen.focus();
+    fireEvent.click(reopen);
+    await waitFor(() => expect(document.activeElement).toBe(heading));
     fireEvent.click(screen.getByRole('button', { name: 'Back to videos' }));
     await waitFor(() => expect(document.activeElement).toBe(open));
+  });
+
+  it('returns focus to the catalog heading when the report opener is disabled', async () => {
+    let finishScan!: () => void;
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      scanAll: () => new Promise((resolve) => (finishScan = () => resolve({} as never))),
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    await screen.findByRole('heading', { name: 'Consolidation report' });
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan all' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to videos' }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: /videos$/i })),
+    );
+    await act(async () => finishScan());
+  });
+
+  it('refreshes the report after undo and after library removal', async () => {
+    const refreshed = {
+      ...consolidationReport,
+      counts: { ...consolidationReport.counts, both: 0 },
+      both: [],
+    };
+    const getConsolidationReport = vi
+      .fn()
+      .mockResolvedValueOnce(consolidationReport)
+      .mockResolvedValueOnce(refreshed)
+      .mockResolvedValueOnce(consolidationReport);
+    api({
+      getConsolidationReport,
+      undoLastEdit: async () => ({
+        status: 'undone',
+        restored: 1,
+        skipped: 0,
+        conflicts: 0,
+        canUndo: false,
+      }),
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    await screen.findByRole('heading', { name: 'Both 1' });
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    expect(await screen.findByRole('heading', { name: 'Both 0' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove dance' }));
+    expect(await screen.findByRole('heading', { name: 'Both 1' })).toBeTruthy();
+    expect(getConsolidationReport).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps a completed undo result when its report refresh fails', async () => {
+    const getConsolidationReport = vi
+      .fn()
+      .mockResolvedValueOnce(consolidationReport)
+      .mockRejectedValueOnce(new Error('Undo report refresh failed'));
+    const undoLastEdit = vi.fn(async () => ({
+      status: 'undone' as const,
+      restored: 1,
+      skipped: 0,
+      conflicts: 0,
+      canUndo: false,
+    }));
+    api({ getConsolidationReport, undoLastEdit });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    await screen.findByRole('heading', { name: 'Consolidation report' });
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    await waitFor(() => expect(screen.getByText(/Undid edit to 1 video/)).toBeTruthy());
+    expect(screen.getByText('Report data may be out of date.')).toBeTruthy();
+    expect((await screen.findByRole('alert')).textContent).toContain('Undo report refresh failed');
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    expect(undoLastEdit).toHaveBeenCalledOnce();
   });
 
   it('handles report load failure, import cancel, busy buttons, and empty buckets', async () => {
