@@ -63,16 +63,16 @@ export function createPracticeService(db: Database.Database) {
       }
       const row = rows[0];
       const libraryReachable = row
-        ? await fs.promises.opendir(row.libraryPath).then(
-            async (directory) => {
+        ? await fs.promises
+            .opendir(row.libraryPath)
+            .then(async (directory) => {
               try {
                 return (await directory.read()) !== null;
               } finally {
                 await directory.close().catch(() => undefined);
               }
-            },
-            () => false,
-          )
+            })
+            .catch(() => false)
         : true;
       if (row && (row.libraryAvailability === 'offline' || !libraryReachable))
         return { status: 'offline', label: row.libraryLabel, labelKind: 'drive' };

@@ -90,6 +90,25 @@ describe('practice service', () => {
     });
     expect(openDirectory).toHaveBeenCalledWith(dir);
   });
+  it('treats a library root read error as a disconnected drive and closes it', async () => {
+    const { db, dir, file, s } = setup();
+    const close = vi.fn(async () => undefined);
+    fs.unlinkSync(file);
+    db.prepare("UPDATE libraries SET availability='online'").run();
+    vi.spyOn(fs.promises, 'opendir').mockResolvedValue({
+      read: vi.fn(async () => {
+        throw Object.assign(new Error('I/O error'), { code: 'EIO' });
+      }),
+      close,
+    } as unknown as Awaited<ReturnType<typeof fs.promises.opendir>>);
+    expect(await s.getPlaybackSource('keep')).toEqual({
+      status: 'offline',
+      label: 'USB',
+      labelKind: 'drive',
+    });
+    expect(fs.promises.opendir).toHaveBeenCalledWith(dir);
+    expect(close).toHaveBeenCalledOnce();
+  });
   it('retargets practice data through a merge', () => {
     const { db, s } = setup();
     const mark = s.addBookmark('drop', 1, 'Merged');
