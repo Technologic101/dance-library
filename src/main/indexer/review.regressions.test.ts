@@ -145,6 +145,29 @@ const original: FakeFile = {
 };
 
 describe('review regressions', () => {
+  it('reports a new file hash failure as an error without cataloging it', async () => {
+    const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
+    databases.push(db);
+    addLibrary(db);
+    const scan = largeDeps({
+      directories: ['D:\\dance'],
+      files: [original],
+      failHash: new Set([original.path]),
+    });
+    let finalMessage = '';
+
+    const summary = await scanLibrary(db, 'lib', scan.deps, {
+      thumbsDir: tempDir(),
+      onProgress: (progress) => {
+        if (progress.state === 'done') finalMessage = progress.message;
+      },
+    });
+
+    expect(summary).toMatchObject({ added: 0, errors: 1 });
+    expect(finalMessage).toMatch(/1 errors/);
+    expect(db.prepare(`SELECT COUNT(*) AS count FROM videos`).get()).toEqual({ count: 0 });
+  });
+
   it('keeps an offline library offline when its root is unreadable', async () => {
     const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
     databases.push(db);
@@ -348,8 +371,77 @@ describe('review regressions', () => {
         .get(),
     ).toEqual({ verified: 0 });
     const report = consolidationReport(db);
-    expect(report.counts).toEqual({ both: 0, driveOnly: 0, googleOnly: 1 });
+    expect(report.counts).toEqual({ both: 0, driveOnly: 0, googleOnly: 1, unverified: 0 });
     expect(report.googleOnly[0]?.wouldNeedCopying).toBe(true);
+  });
+
+  it('marks an existing location unverified when the file becomes zero bytes', async () => {
+    const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
+    databases.push(db);
+    addLibrary(db);
+    await scanLibrary(
+      db,
+      'lib',
+      largeDeps({ directories: ['D:\\dance'], files: [original] }).deps,
+      {
+        thumbsDir: tempDir(),
+      },
+    );
+    const empty = { ...original, size: 0, mtimeNs: '20' };
+
+    await scanLibrary(db, 'lib', largeDeps({ directories: ['D:\\dance'], files: [empty] }).deps, {
+      thumbsDir: tempDir(),
+    });
+
+    expect(db.prepare(`SELECT identity_verified AS verified FROM video_locations`).get()).toEqual({
+      verified: 0,
+    });
+  });
+
+  it('keeps an unverified location unverified when a retry hash fails with the same fingerprint', async () => {
+    const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
+    databases.push(db);
+    addLibrary(db);
+    await scanLibrary(
+      db,
+      'lib',
+      largeDeps({ directories: ['D:\\dance'], files: [original] }).deps,
+      {
+        thumbsDir: tempDir(),
+      },
+    );
+    db.prepare(`UPDATE video_locations SET identity_verified = 0`).run();
+    const failed = largeDeps({
+      directories: ['D:\\dance'],
+      files: [original],
+      failHash: new Set([original.path]),
+    });
+
+    await scanLibrary(db, 'lib', failed.deps, { thumbsDir: tempDir() });
+
+    expect(db.prepare(`SELECT identity_verified AS verified FROM video_locations`).get()).toEqual({
+      verified: 0,
+    });
+  });
+
+  it('keeps a video visible in the unverified report bucket', async () => {
+    const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
+    databases.push(db);
+    addLibrary(db);
+    await scanLibrary(
+      db,
+      'lib',
+      largeDeps({ directories: ['D:\\dance'], files: [original] }).deps,
+      {
+        thumbsDir: tempDir(),
+      },
+    );
+    db.prepare(`UPDATE video_locations SET identity_verified = 0`).run();
+
+    const report = consolidationReport(db);
+
+    expect(report.counts).toEqual({ both: 0, driveOnly: 0, googleOnly: 0, unverified: 1 });
+    expect(report.unverified).toHaveLength(1);
   });
 
   it('retries a failed replacement even when a linked location clears the video error', async () => {

@@ -104,6 +104,7 @@ export type LocationWrite = {
   fileModifiedAt: string | null;
   generation: number;
   sourceKind: 'folder' | 'takeout';
+  identityVerified: number;
   now: string;
 };
 
@@ -218,7 +219,7 @@ export function createRepository(db: Database.Database) {
       file_modified_at = @fileModifiedAt,
       source_kind = @sourceKind,
       presence = 'present',
-      identity_verified = 1,
+      identity_verified = @identityVerified,
       last_scan_generation = @generation,
       updated_at = @now
     WHERE id = @id

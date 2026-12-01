@@ -15,10 +15,11 @@ export const migration010: Migration = {
       SET captured_at_location_id = (
         SELECT vl.id
         FROM video_locations vl
+        JOIN libraries l ON l.id = vl.library_id
         WHERE vl.video_id = videos.id
           AND videos.captured_at_source = 'file_time'
           AND (vl.file_created_at = videos.captured_at OR vl.file_modified_at = videos.captured_at)
-        ORDER BY vl.created_at, vl.id
+        ORDER BY CASE WHEN l.source_kind = 'folder' THEN 0 ELSE 1 END, vl.created_at, vl.id
         LIMIT 1
       );
     `);

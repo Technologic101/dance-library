@@ -259,10 +259,11 @@ export type ConsolidationItem = {
   wouldNeedCopying: boolean;
 };
 export type ConsolidationReport = {
-  counts: { both: number; driveOnly: number; googleOnly: number };
+  counts: { both: number; driveOnly: number; googleOnly: number; unverified: number };
   both: ConsolidationItem[];
   driveOnly: ConsolidationItem[];
   googleOnly: ConsolidationItem[];
+  unverified: ConsolidationItem[];
 };
 export type TakeoutImportResult = {
   libraryId: string;

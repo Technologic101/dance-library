@@ -359,6 +359,7 @@ async function indexFile(
           filename,
           deps,
           location.volumeId,
+          0,
         ),
       );
       input.seen.add(location.id);
@@ -408,6 +409,7 @@ async function indexFile(
   }
 
   const boundVideo = location ? repo.getVideo(location.videoId) : currentVideo;
+  if (hashError && !boundVideo) return 'errors';
   if (hashError && location && boundVideo) {
     // A failed read says nothing about the file's new identity. Keep the last
     // confirmed location fingerprint and every video field so the changed file
@@ -426,6 +428,7 @@ async function indexFile(
           filename,
           deps,
           location.volumeId,
+          location.identityVerified,
         ),
       );
     } else {
@@ -479,33 +482,40 @@ async function indexFile(
   let retainedCaptureSupplier = false;
   if (target) {
     const targetLocations = repo.locationsForVideo(target.id);
+    const supplierLocation = target.capturedAtLocationId
+      ? (targetLocations.find((item) => item.id === target.capturedAtLocationId) ?? null)
+      : null;
     const oldFileTimeLocation =
-      target.capturedAtSource === 'file_time'
+      target.capturedAtSource === 'file_time' && target.capturedAtLocationId == null
         ? targetLocations.find(
             (item) =>
               item.fileCreatedAt === target.capturedAt || item.fileModifiedAt === target.capturedAt,
           )
         : null;
-    const oldSourceKind = oldFileTimeLocation
-      ? oldFileTimeLocation.sourceKind
-      : targetLocations.some((item) => item.sourceKind === 'folder')
-        ? 'folder'
-        : 'takeout';
+    const oldSourceKind = supplierLocation
+      ? supplierLocation.sourceKind
+      : oldFileTimeLocation
+        ? oldFileTimeLocation.sourceKind
+        : targetLocations.some((item) => item.sourceKind === 'folder')
+          ? 'folder'
+          : 'takeout';
     const newRank = captureSourceRank(captured.source, input.sourceKind, probed.metadataCreatedAt);
     const oldRank = captureSourceRank(
       target.capturedAtSource,
       oldSourceKind,
       target.metadataCreatedAt,
     );
-    const supplierPresent = target.capturedAtLocationId
-      ? targetLocations.some(
-          (item) => item.id === target.capturedAtLocationId && item.presence === 'present',
-        )
-      : oldFileTimeLocation != null;
+    const supplierPresent = supplierLocation
+      ? supplierLocation.presence === 'present' && supplierLocation.identityVerified === 1
+      : oldFileTimeLocation?.presence === 'present' && oldFileTimeLocation.identityVerified === 1;
     const reindexingSupplier =
       location != null &&
       (location.id === target.capturedAtLocationId || location.id === oldFileTimeLocation?.id);
-    if (newRank < oldRank || (newRank === oldRank && supplierPresent && !reindexingSupplier)) {
+    if (
+      newRank < oldRank ||
+      (newRank === oldRank &&
+        (target.capturedAtSource !== 'file_time' || (supplierPresent && !reindexingSupplier)))
+    ) {
       captured = { capturedAt: target.capturedAt, source: target.capturedAtSource };
       metadataCreatedAt = target.metadataCreatedAt;
       retainedCaptureSupplier = true;
@@ -876,6 +886,7 @@ function locationWrite(
   filename: string,
   deps: ScanDeps,
   keptVolumeId?: string | null,
+  identityVerified = 1,
 ) {
   return {
     id,
@@ -890,6 +901,7 @@ function locationWrite(
     fileCreatedAt: isoOrNull(stat.birthtime),
     fileModifiedAt: isoOrNull(stat.mtime),
     sourceKind: input.sourceKind,
+    identityVerified,
     generation: input.generation,
     now: deps.now(),
   };
@@ -975,7 +987,7 @@ function running(
 }
 
 function finishedMessage(label: string, summary: ScanSummary): string {
-  return `${label}: ${summary.added} new, ${summary.linked} copies, ${summary.updated} updated, ${summary.unchanged} unchanged, ${summary.missing} missing.`;
+  return `${label}: ${summary.added} new, ${summary.linked} copies, ${summary.updated} updated, ${summary.unchanged} unchanged, ${summary.missing} missing, ${summary.errors} errors.`;
 }
 
 function emit(

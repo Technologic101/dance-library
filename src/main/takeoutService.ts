@@ -33,7 +33,8 @@ export async function applyTakeoutMetadata(
        (captured_at_source = 'file_time' AND NOT EXISTS (
          SELECT 1 FROM video_locations vl
          JOIN libraries l ON l.id = vl.library_id
-         WHERE vl.video_id = videos.id AND vl.presence = 'present' AND l.source_kind = 'folder'
+         WHERE vl.video_id = videos.id AND vl.presence = 'present' AND vl.identity_verified = 1
+           AND l.source_kind = 'folder'
        )))`,
   );
   const clearAlbums = db.prepare(`DELETE FROM takeout_location_albums WHERE location_id = ?`);
@@ -80,6 +81,7 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
       `SELECT v.id, COALESCE(v.title, MIN(vl.filename)) AS title,
          MAX(CASE WHEN l.source_kind = 'folder' AND vl.presence = 'present' AND vl.identity_verified = 1 THEN 1 ELSE 0 END) AS onDrive,
          MAX(CASE WHEN l.source_kind = 'takeout' AND vl.presence = 'present' AND vl.identity_verified = 1 THEN 1 ELSE 0 END) AS inTakeout,
+         MAX(CASE WHEN vl.presence = 'present' AND vl.identity_verified = 0 THEN 1 ELSE 0 END) AS hasUnverified,
          json_group_array(DISTINCT CASE WHEN al.source_kind = 'takeout' AND avl.presence = 'present' AND avl.identity_verified = 1 THEN a.name END) AS albums
        FROM videos v
        JOIN video_locations vl ON vl.video_id = v.id
@@ -89,7 +91,7 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
        LEFT JOIN takeout_location_albums a ON a.location_id = avl.id
        WHERE v.excluded = 0
        GROUP BY v.id
-       HAVING onDrive = 1 OR inTakeout = 1
+       HAVING onDrive = 1 OR inTakeout = 1 OR hasUnverified = 1
        ORDER BY title COLLATE NOCASE, v.id`,
     )
     .all() as {
@@ -97,11 +99,13 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
     title: string;
     onDrive: number;
     inTakeout: number;
+    hasUnverified: number;
     albums: string;
   }[];
   const both: ConsolidationItem[] = [];
   const driveOnly: ConsolidationItem[] = [];
   const googleOnly: ConsolidationItem[] = [];
+  const unverified: ConsolidationItem[] = [];
   for (const row of rows) {
     const parsed = JSON.parse(row.albums) as (string | null)[];
     const item: ConsolidationItem = {
@@ -110,15 +114,22 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
       albumNames: parsed.filter((name): name is string => typeof name === 'string').sort(),
       wouldNeedCopying: Boolean(row.inTakeout && !row.onDrive),
     };
-    if (row.onDrive && row.inTakeout) both.push(item);
+    if (!row.onDrive && !row.inTakeout && row.hasUnverified) unverified.push(item);
+    else if (row.onDrive && row.inTakeout) both.push(item);
     else if (row.onDrive) driveOnly.push(item);
     else googleOnly.push(item);
   }
   return {
-    counts: { both: both.length, driveOnly: driveOnly.length, googleOnly: googleOnly.length },
+    counts: {
+      both: both.length,
+      driveOnly: driveOnly.length,
+      googleOnly: googleOnly.length,
+      unverified: unverified.length,
+    },
     both,
     driveOnly,
     googleOnly,
+    unverified,
   };
 }
 
@@ -246,16 +257,17 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
       const json = await readJson(full);
       const trailingDuplicate = /\((\d+)\)(?:\.json)$/i.exec(name);
       const base = name.replace(/\.json$/i, '').replace(/\((\d+)\)$/, '');
+      const normalizedBase = normalizedName(base);
       const title = typeof json.title === 'string' ? json.title : null;
       sidecars.push({
         file: full,
         name,
         part,
         base,
-        truncated: base.length === 46,
+        truncated: normalizedBase.length === 46,
         duplicate: part?.duplicate ?? Number(trailingDuplicate?.[1] ?? 0),
         title,
-        normalizedBase: normalizedName(base),
+        normalizedBase,
         normalizedMediaBase: part ? normalizedName(`${part.stem}${part.ext}`) : '',
       });
     }
@@ -364,11 +376,11 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
       if (sidecarTies.length > 1) {
         const tied = sidecarTies;
         const original = tied.find((candidate) => {
-          const candidateName = path.basename(candidate.video).toLowerCase();
+          const candidateName = normalizedName(path.basename(candidate.video));
           return tied.every(
             (other) =>
               other === candidate ||
-              editedSiblingName(path.basename(other.video))?.toLowerCase() === candidateName,
+              normalizedName(editedSiblingName(path.basename(other.video)) ?? '') === candidateName,
           );
         });
         if (original) {
@@ -382,11 +394,11 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
       usedVideos.add(proposal.video);
       usedSidecars.add(proposal.sidecar);
     }
-    const byName = new Map(videos.map((video) => [path.basename(video).toLowerCase(), video]));
+    const byName = new Map(videos.map((video) => [normalizedName(path.basename(video)), video]));
     for (const video of videos) {
       const siblingName = editedSiblingName(path.basename(video));
       if (!siblingName || result.has(video)) continue;
-      const sibling = byName.get(siblingName.toLowerCase());
+      const sibling = byName.get(normalizedName(siblingName));
       const siblingSidecar = sibling ? result.get(sibling) : null;
       if (siblingSidecar) result.set(video, siblingSidecar);
     }
