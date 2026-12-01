@@ -350,44 +350,76 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
     const usedSidecars = new Set<string>();
     const ambiguousVideos = new Set<string>();
     lastYield = Date.now();
-    for (const proposal of proposals) {
-      lastYield = await yieldIfElapsed(lastYield);
-      if (
-        usedVideos.has(proposal.video) ||
-        ambiguousVideos.has(proposal.video) ||
-        usedSidecars.has(proposal.sidecar)
-      )
-        continue;
-      const videoTies = proposalsByVideoScore.get(`${proposal.video}\0${proposal.score}`) ?? [];
-      // Stable filename ordering resolves equally good exports instead of
-      // dropping metadata entirely.
-      if (videoTies.length > 1) {
-        const preferred = videoTies.find((item) => !usedSidecars.has(item.sidecar));
-        if (preferred !== proposal) continue;
-      }
-      // Resolve sidecar ties only when an assignment reaches them. Higher-score
-      // proposals may already have consumed one of the videos in this group.
-      const sidecarTies = (
-        proposalsBySidecarScore.get(`${proposal.sidecar}\0${proposal.score}`) ?? []
-      ).filter((candidate) => !usedVideos.has(candidate.video));
-      if (sidecarTies.length > 1) {
-        const original = sidecarTies.find((candidate) => {
-          const candidateName = normalizedName(path.basename(candidate.video));
-          return sidecarTies.every(
-            (other) =>
-              other === candidate ||
-              normalizedName(editedSiblingName(path.basename(other.video)) ?? '') === candidateName,
-          );
-        });
-        if (!original) {
-          for (const candidate of sidecarTies) ambiguousVideos.add(candidate.video);
-          continue;
+    for (const score of [...new Set(proposals.map((proposal) => proposal.score))]) {
+      let assigned = true;
+      while (assigned) {
+        assigned = false;
+        const available = proposals.filter(
+          (proposal) =>
+            proposal.score === score &&
+            !usedVideos.has(proposal.video) &&
+            !usedSidecars.has(proposal.sidecar),
+        );
+        const owners = groupProposals(available, (proposal) => proposal.sidecar);
+        for (const proposal of available) {
+          lastYield = await yieldIfElapsed(lastYield);
+          if (usedVideos.has(proposal.video) || usedSidecars.has(proposal.sidecar)) continue;
+          const sidecarOwners = owners.get(proposal.sidecar) ?? [];
+          if (new Set(sidecarOwners.map((candidate) => candidate.video)).size !== 1) continue;
+          const videoChoices = (
+            proposalsByVideoScore.get(`${proposal.video}\0${proposal.score}`) ?? []
+          ).filter((candidate) => {
+            if (usedSidecars.has(candidate.sidecar)) return false;
+            const candidateOwners = owners.get(candidate.sidecar) ?? [];
+            return new Set(candidateOwners.map((owner) => owner.video)).size === 1;
+          });
+          if (videoChoices[0] !== proposal) continue;
+          result.set(proposal.video, proposal.sidecar);
+          usedVideos.add(proposal.video);
+          usedSidecars.add(proposal.sidecar);
+          assigned = true;
         }
-        if (proposal.video !== original.video) continue;
       }
-      result.set(proposal.video, proposal.sidecar);
-      usedVideos.add(proposal.video);
-      usedSidecars.add(proposal.sidecar);
+      for (const proposal of proposals.filter((candidate) => candidate.score === score)) {
+        lastYield = await yieldIfElapsed(lastYield);
+        if (
+          usedVideos.has(proposal.video) ||
+          ambiguousVideos.has(proposal.video) ||
+          usedSidecars.has(proposal.sidecar)
+        )
+          continue;
+        const videoTies = proposalsByVideoScore.get(`${proposal.video}\0${proposal.score}`) ?? [];
+        // Stable filename ordering resolves equally good exports instead of
+        // dropping metadata entirely.
+        if (videoTies.length > 1) {
+          const preferred = videoTies.find((item) => !usedSidecars.has(item.sidecar));
+          if (preferred !== proposal) continue;
+        }
+        // Resolve sidecar ties only when an assignment reaches them. Higher-score
+        // proposals may already have consumed one of the videos in this group.
+        const sidecarTies = (
+          proposalsBySidecarScore.get(`${proposal.sidecar}\0${proposal.score}`) ?? []
+        ).filter((candidate) => !usedVideos.has(candidate.video));
+        if (sidecarTies.length > 1) {
+          const original = sidecarTies.find((candidate) => {
+            const candidateName = normalizedName(path.basename(candidate.video));
+            return sidecarTies.every(
+              (other) =>
+                other === candidate ||
+                normalizedName(editedSiblingName(path.basename(other.video)) ?? '') ===
+                  candidateName,
+            );
+          });
+          if (!original) {
+            ambiguousVideos.add(proposal.video);
+            continue;
+          }
+          if (proposal.video !== original.video) continue;
+        }
+        result.set(proposal.video, proposal.sidecar);
+        usedVideos.add(proposal.video);
+        usedSidecars.add(proposal.sidecar);
+      }
     }
     const byName = new Map(videos.map((video) => [normalizedName(path.basename(video)), video]));
     for (const video of videos) {

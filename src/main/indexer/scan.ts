@@ -485,7 +485,7 @@ async function indexFile(
     !location.identityVerified &&
     (location.sizeBytes !== stat.size || location.mtimeNs !== stat.mtimeNs),
   );
-  if (target && !replacingUnverifiedHashlessContent) {
+  if (target && !(replacingUnverifiedHashlessContent && target.id === boundVideo?.id)) {
     const targetLocations = repo.locationsForVideo(target.id);
     const supplierLocation = target.capturedAtLocationId
       ? (targetLocations.find((item) => item.id === target.capturedAtLocationId) ?? null)
