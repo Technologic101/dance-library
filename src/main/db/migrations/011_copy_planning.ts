@@ -14,11 +14,12 @@ export const migration011: Migration = {
 
       CREATE TABLE takeout_exports (
         id TEXT PRIMARY KEY,
-        library_id TEXT NOT NULL REFERENCES libraries (id) ON DELETE CASCADE,
+        library_id TEXT REFERENCES libraries (id) ON DELETE SET NULL,
         source_path TEXT NOT NULL,
         imported_at TEXT NOT NULL
       );
       CREATE INDEX takeout_exports_library ON takeout_exports (library_id);
+      CREATE UNIQUE INDEX takeout_exports_source ON takeout_exports (source_path);
 
       CREATE TABLE takeout_export_files (
         export_id TEXT NOT NULL REFERENCES takeout_exports (id) ON DELETE CASCADE,

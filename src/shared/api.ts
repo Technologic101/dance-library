@@ -287,7 +287,8 @@ export type CopyPlanReason =
   | 'identical-destination'
   | 'identical-verified-copy'
   | 'snapshot-hit'
-  | 'verification-unknown';
+  | 'verification-unknown'
+  | 'source-unavailable';
 export type CopyPlanItem = {
   videoId: string;
   sourcePath: string;

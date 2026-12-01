@@ -10,6 +10,7 @@ describe('path classification', () => {
     expect(isTempLikePath('/tmp/export')).toBe(true);
     expect(isTempLikePath('/private/var/folders/ab/cache')).toBe(true);
     expect(isTempLikePath('C:\\Users\\Anthony\\Downloads\\Takeout')).toBe(true);
+    expect(isTempLikePath('C:\\Users\\me\\OneDrive\\Desktop\\Takeout')).toBe(true);
   });
 
   it('does not use substring matching and checks path boundaries', () => {
@@ -17,4 +18,19 @@ describe('path classification', () => {
     expect(isPathWithin('/library/year/file.mp4', '/library')).toBe(true);
     expect(isPathWithin('/library-other/file.mp4', '/library')).toBe(false);
   });
+
+  it('keeps Linux containment case-sensitive', () => {
+    expect(isPathWithin('/data/library/file.mp4', '/data/Library', 'linux')).toBe(false);
+  });
+
+  it('follows a durable-looking symlink into a temporary root', () => {
+    const link = path.join(process.cwd(), `.downloads-link-${process.pid}`);
+    try {
+      fs.symlinkSync(os.tmpdir(), link, 'dir');
+      expect(isTempLikePath(path.join(link, 'video.mp4'))).toBe(true);
+    } finally {
+      fs.rmSync(link, { force: true });
+    }
+  });
 });
+import fs from 'node:fs';

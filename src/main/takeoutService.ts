@@ -128,8 +128,9 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
     const hasUnverified = Boolean(row.hasUnverifiedDrive || row.hasUnverifiedTakeout);
     const hasDurable = verifiedLocations.some(
       (location) =>
-        (managed && isPathWithin(location.path, managed.value)) ||
-        (location.sourceKind === 'folder' && !isTempLikePath(location.path)),
+        location.sourceKind === 'folder' &&
+        !isTempLikePath(location.path) &&
+        ((managed && isPathWithin(location.path, managed.value)) || !isTempLikePath(location.path)),
     );
     const item: ConsolidationItem = {
       videoId: row.id,

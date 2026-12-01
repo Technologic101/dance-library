@@ -1045,7 +1045,8 @@ const reportBuckets: {
   {
     key: 'googleOnly',
     title: 'Google only',
-    description: 'Verified in Google Takeout and may need copying in a later approved plan.',
+    description:
+      'Verified in Google Takeout; items without durable storage may need copying in a later approved plan.',
   },
   {
     key: 'unverified',

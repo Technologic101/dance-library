@@ -24,6 +24,7 @@ import { createRepository, type CatalogRepository } from './indexer/repository';
 import { emptyScanSummary, mergeScanSummary, scanLibrary, type ScanDeps } from './indexer/scan';
 import { applyTakeoutMetadata, consolidationReport, takeoutResult } from './takeoutService';
 import { createCopyPlanner, persistTakeoutSnapshot, type PlannerFs } from './copyPlanner';
+import { pathsOverlap } from './pathClassification';
 
 type ScanListener = (progress: ScanProgress) => void;
 
@@ -38,10 +39,11 @@ export function createLibraryService(
   deps: ScanDeps = createScanDeps(thumbsDir),
   userDataPath: string = path.dirname(thumbsDir),
   plannerFs?: PlannerFs,
+  tempRoots: readonly string[] = [],
 ) {
   const repo = createRepository(db);
   const editor = createCatalogEditor(db);
-  const planner = createCopyPlanner(db, userDataPath, plannerFs);
+  const planner = createCopyPlanner(db, userDataPath, plannerFs, tempRoots);
   let gate: Promise<void> = Promise.resolve();
 
   function enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -205,6 +207,11 @@ export function createLibraryService(
         if (library && library.sourceKind !== 'takeout')
           throw new Error('That folder is already a regular drive library.');
         if (!library) {
+          const managed = db
+            .prepare(`SELECT value FROM app_settings WHERE key = 'managed_library_path'`)
+            .get() as { value: string } | undefined;
+          if (managed && pathsOverlap(resolved, managed.value))
+            throw new Error('A Takeout folder cannot overlap the managed library.');
           const rejection = rejectionMessage(repo, resolved);
           if (rejection) throw new Error(rejection);
           library = repo.insertLibrary({
@@ -217,7 +224,15 @@ export function createLibraryService(
         }
         const scan = await scanLibrary(db, library.id, deps, { thumbsDir, onProgress });
         const metadata = await applyTakeoutMetadataIfOnline(library.id);
-        await persistTakeoutSnapshot(db, library.id, resolved, deps.fullHash);
+        const refreshed = repo.getLibrary(library.id);
+        if (refreshed?.availability === 'online' && refreshed.lastError == null)
+          await persistTakeoutSnapshot(
+            db,
+            library.id,
+            resolved,
+            deps.fullHash,
+            refreshed.scanGeneration,
+          );
         return takeoutResult(library.id, scan, metadata, consolidationReport(db));
       });
     },
@@ -235,7 +250,7 @@ export function createLibraryService(
     },
 
     buildCopyDryRunPlan() {
-      return planner.buildPlan();
+      return enqueue(() => planner.buildPlan());
     },
 
     scanAll(onProgress?: ScanListener): Promise<ScanSummary> {

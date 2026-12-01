@@ -242,10 +242,14 @@ function registerIpc(service: LibraryService, practice: PracticeService): void {
     noArguments(args);
     return service.getManagedLibraryPath();
   });
-  ipcMain.handle(IpcChannels.setManagedLibraryPath, (_event, folder: unknown) => {
-    if (typeof folder !== 'string') throw new Error('Choose a library folder.');
-    return service.setManagedLibraryPath(folder);
-  });
+  ipcMain.handle(
+    IpcChannels.setManagedLibraryPath,
+    (_event, folder: unknown, ...extra: unknown[]) => {
+      noArguments(extra);
+      if (typeof folder !== 'string') throw new Error('Choose a library folder.');
+      return service.setManagedLibraryPath(folder);
+    },
+  );
   ipcMain.handle(IpcChannels.buildCopyDryRunPlan, (_event, ...args: unknown[]) => {
     noArguments(args);
     return service.buildCopyDryRunPlan();
@@ -346,7 +350,11 @@ void app.whenReady().then(async () => {
   const userData = app.getPath('userData');
   catalogDb = openCatalog(catalogPath(userData));
   const thumbsDir = path.join(userData, 'thumbnails');
-  const service = createLibraryService(catalogDb, thumbsDir, undefined, userData);
+  const service = createLibraryService(catalogDb, thumbsDir, undefined, userData, undefined, [
+    app.getPath('downloads'),
+    app.getPath('desktop'),
+    app.getPath('temp'),
+  ]);
   const practice = createPracticeService(catalogDb);
   handleThumbProtocol(thumbsDir);
   handleMediaProtocol(catalogDb);

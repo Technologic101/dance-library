@@ -51,6 +51,7 @@ function addVideo(
     kind?: 'folder' | 'takeout';
     verified?: boolean;
     capturedAt?: string | null;
+    capturedAtSource?: 'metadata' | 'filename' | 'file_time' | null;
     folder?: string;
   },
 ) {
@@ -67,8 +68,15 @@ function addVideo(
     `INSERT INTO libraries (id, path, label, source_kind, created_at, updated_at) VALUES (?, ?, ?, ?, 'now', 'now')`,
   ).run(`lib-${options.id}`, folder, options.id, kind);
   db.prepare(
-    `INSERT INTO videos (id, content_hash, full_hash, size_bytes, captured_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'now', 'now')`,
-  ).run(options.id, hash, hash, content.length, options.capturedAt ?? '2024-04-05T00:00:00.000Z');
+    `INSERT INTO videos (id, content_hash, full_hash, size_bytes, captured_at, captured_at_source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'now', 'now')`,
+  ).run(
+    options.id,
+    hash,
+    hash,
+    content.length,
+    options.capturedAt === undefined ? '2024-04-05T00:00:00.000Z' : options.capturedAt,
+    options.capturedAtSource === undefined ? 'metadata' : options.capturedAtSource,
+  );
   db.prepare(
     `INSERT INTO video_locations (id, video_id, library_id, path, path_key, filename, size_bytes, presence, identity_verified, source_kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'present', ?, ?, 'now', 'now')`,
   ).run(
@@ -94,14 +102,17 @@ describe('copy dry-run planner', () => {
 
   it('plans Google-only and temp-only files, totals bytes, years, and free space', async () => {
     const { root, db, planner } = setup(8);
-    addVideo(db, root, { id: 'google', content: '12345' });
+    const google = addVideo(db, root, { id: 'google', content: '12345' });
     addVideo(db, root, { id: 'temp', content: '1234', kind: 'folder' });
+    const before = { bytes: fs.readFileSync(google.file), mtime: fs.statSync(google.file).mtimeMs };
     const plan = await planner.buildPlan();
     expect(plan.candidates.map((entry) => entry.reason)).toEqual(['google-only', 'temp-only']);
     expect(plan.candidates[0]?.plannedDestination).toContain(path.join('Takeout imports', '2024'));
     expect(plan.totalBytes).toBe(9);
     expect(plan.freeBytes).toBe(8);
     expect(plan.hasEnoughSpace).toBe(false);
+    expect(fs.readFileSync(google.file)).toEqual(before.bytes);
+    expect(fs.statSync(google.file).mtimeMs).toBe(before.mtime);
   });
 
   it('skips a verified durable copy and excludes unknown verification', async () => {
@@ -119,7 +130,7 @@ describe('copy dry-run planner', () => {
     ]);
   });
 
-  it('skips snapshot hits and identical destinations, and suffixes different content', async () => {
+  it('does not let a second Takeout snapshot hide a video without a durable copy', async () => {
     const { root, db, io, planner } = setup();
     const snap = addVideo(db, root, { id: 'snap', name: 'seen.mp4' });
     await persistTakeoutSnapshot(db, snap.libraryId, path.dirname(snap.file), io.hashFile);
@@ -135,12 +146,61 @@ describe('copy dry-run planner', () => {
     fs.writeFileSync(path.join(year, 'same.mp4'), 'same');
     fs.writeFileSync(path.join(year, 'taken.mp4'), 'old');
     const plan = await planner.buildPlan();
-    expect(plan.skips.map((entry) => entry.reason).sort()).toEqual([
-      'identical-destination',
-      'snapshot-hit',
-    ]);
-    expect(plan.candidates).toHaveLength(1);
-    expect(plan.candidates[0]?.plannedDestination).toBe(path.join(year, 'taken (1).mp4'));
+    expect(plan.skips.map((entry) => entry.reason)).toEqual(['identical-destination']);
+    expect(plan.candidates).toHaveLength(2);
+    expect(plan.candidates.find((x) => x.videoId === 'snap')).toBeDefined();
+    expect(plan.candidates.find((x) => x.videoId === 'conflict')?.plannedDestination).toBe(
+      path.join(year, 'taken (1).mp4'),
+    );
+  });
+
+  it('reserves planned names case- and Unicode-insensitively, including numbered sources', async () => {
+    const { root, db, planner } = setup();
+    for (const [id, name] of [
+      ['a', 'X.mp4'],
+      ['b', 'x.mp4'],
+      ['c', 'café.mp4'],
+      ['d', 'café.mp4'],
+      ['e', 'x (1).mp4'],
+    ] as const)
+      addVideo(db, root, { id, name, content: id, folder: path.join(root, `Takeout-${id}`) });
+    const names = (await planner.buildPlan()).candidates.map((x) =>
+      path.basename(x.plannedDestination),
+    );
+    expect(names).toEqual(['X.mp4', 'x (1).mp4', 'café.mp4', 'café (1).mp4', 'x (2).mp4']);
+  });
+
+  it('uses Unknown date for file-time or missing dates but keeps real capture years', async () => {
+    const { root, db, planner } = setup();
+    addVideo(db, root, {
+      id: 'real',
+      capturedAt: '2020-02-03T00:00:00Z',
+      capturedAtSource: 'metadata',
+    });
+    addVideo(db, root, {
+      id: 'mtime',
+      capturedAt: '2025-02-03T00:00:00Z',
+      capturedAtSource: 'file_time',
+    });
+    addVideo(db, root, { id: 'none', capturedAt: null, capturedAtSource: null });
+    const plan = await planner.buildPlan();
+    expect(plan.candidates.find((x) => x.videoId === 'real')?.plannedDestination).toContain(
+      path.join('Takeout imports', '2020'),
+    );
+    for (const id of ['mtime', 'none'])
+      expect(plan.candidates.find((x) => x.videoId === id)?.plannedDestination).toContain(
+        path.join('Takeout imports', 'Unknown date'),
+      );
+  });
+
+  it('skips offline and unreadable sources without counting their bytes', async () => {
+    const { root, db, planner } = setup();
+    const source = addVideo(db, root, { id: 'offline', content: 'bytes' });
+    db.prepare(`UPDATE libraries SET availability = 'offline' WHERE id = ?`).run(source.libraryId);
+    const plan = await planner.buildPlan();
+    expect(plan.candidates).toHaveLength(0);
+    expect(plan.skips[0]?.reason).toBe('source-unavailable');
+    expect(plan.totalBytes).toBe(0);
   });
 
   it('persists the default path and rejects a temp-like chosen folder', () => {
@@ -150,5 +210,43 @@ describe('copy dry-run planner', () => {
     expect(() => planner.setLibraryPath(path.join(os.tmpdir(), 'not-durable'))).toThrow(
       /temporary folder/,
     );
+  });
+
+  it('accepts a bounded local folder and rejects roots and Takeout overlap before mkdir', () => {
+    const { db, planner } = setup();
+    const local = fs.mkdtempSync(path.join(process.cwd(), '.managed-library-test-'));
+    roots.push(local);
+    expect(planner.setLibraryPath(local)).toBe(local);
+    expect(() => planner.setLibraryPath(path.parse(process.cwd()).root)).toThrow(/dedicated/);
+    expect(() => planner.setLibraryPath('relative/library')).toThrow(/absolute local/);
+    expect(() => planner.setLibraryPath('~/library')).toThrow(/absolute local/);
+    expect(() => planner.setLibraryPath('\\\\server\\share')).toThrow(/absolute local/);
+    db.prepare(
+      `INSERT INTO libraries (id,path,label,source_kind,created_at,updated_at) VALUES ('take','/Volumes/Takeout','t','takeout','now','now')`,
+    ).run();
+    expect(() => planner.setLibraryPath('/Volumes/Takeout/Managed')).toThrow(/overlap/);
+  });
+
+  it('reuses snapshots and preserves them after removing the Takeout library', async () => {
+    const { root, db, io } = setup();
+    const source = addVideo(db, root, { id: 'history' });
+    const first = await persistTakeoutSnapshot(
+      db,
+      source.libraryId,
+      path.dirname(source.file),
+      io.hashFile,
+    );
+    const second = await persistTakeoutSnapshot(
+      db,
+      source.libraryId,
+      path.dirname(source.file),
+      io.hashFile,
+    );
+    expect(second).toBe(first);
+    expect(db.prepare(`SELECT COUNT(*) count FROM takeout_exports`).get()).toEqual({ count: 1 });
+    db.prepare(`DELETE FROM libraries WHERE id = ?`).run(source.libraryId);
+    expect(db.prepare(`SELECT library_id libraryId FROM takeout_exports`).get()).toEqual({
+      libraryId: null,
+    });
   });
 });
