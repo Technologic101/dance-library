@@ -316,19 +316,52 @@ describe('practice player interactions', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it('moves focus after deleting a bookmark or saving one hidden by the filter', async () => {
+  it('moves focus to the next bookmark after deleting the middle one', async () => {
+    const mockApi = api();
+    const turn = { id: 'a', videoId: 'video-1', timeSeconds: 4, label: 'Turn', createdAt: 'x' };
+    const spin = { id: 'b', videoId: 'video-1', timeSeconds: 9, label: 'Spin', createdAt: 'x' };
+    const dip = { id: 'c', videoId: 'video-1', timeSeconds: 12, label: 'Dip', createdAt: 'x' };
+    vi.mocked(mockApi.listBookmarks)
+      .mockResolvedValueOnce([turn, spin, dip])
+      .mockResolvedValueOnce([turn, dip]);
+    await renderPlayer(mockApi);
+    const deleteSpin = await screen.findByRole('button', { name: 'Delete Spin' });
+    deleteSpin.focus();
+    fireEvent.click(deleteSpin);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit Dip' })),
+    );
+  });
+
+  it('focuses the previous bookmark after deleting the last and the filter after the only one', async () => {
     const mockApi = api();
     const turn = { id: 'a', videoId: 'video-1', timeSeconds: 4, label: 'Turn', createdAt: 'x' };
     const spin = { id: 'b', videoId: 'video-1', timeSeconds: 9, label: 'Spin', createdAt: 'x' };
     vi.mocked(mockApi.listBookmarks)
       .mockResolvedValueOnce([turn, spin])
+      .mockResolvedValueOnce([turn])
+      .mockResolvedValueOnce([]);
+    await renderPlayer(mockApi);
+    const deleteSpin = await screen.findByRole('button', { name: 'Delete Spin' });
+    deleteSpin.focus();
+    fireEvent.click(deleteSpin);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit Turn' })),
+    );
+    const deleteTurn = screen.getByRole('button', { name: 'Delete Turn' });
+    deleteTurn.focus();
+    fireEvent.click(deleteTurn);
+    const filter = screen.getByRole('searchbox', { name: 'Filter bookmarks' });
+    await waitFor(() => expect(document.activeElement).toBe(filter));
+  });
+
+  it('focuses the filter after saving a bookmark hidden by the filter', async () => {
+    const mockApi = api();
+    const spin = { id: 'b', videoId: 'video-1', timeSeconds: 9, label: 'Spin', createdAt: 'x' };
+    vi.mocked(mockApi.listBookmarks)
       .mockResolvedValueOnce([spin])
       .mockResolvedValueOnce([{ ...spin, label: 'Dip' }]);
     await renderPlayer(mockApi);
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete Turn' }));
-    await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit Spin' })),
-    );
     const filter = screen.getByRole('searchbox', { name: 'Filter bookmarks' });
     fireEvent.change(filter, { target: { value: 'spin' } });
     fireEvent.click(screen.getByRole('button', { name: 'Edit Spin' }));
@@ -337,6 +370,34 @@ describe('practice player interactions', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(document.activeElement).toBe(filter));
+  });
+
+  it('does not steal focus when a delayed bookmark delete finishes', async () => {
+    let finishDelete!: () => void;
+    const pendingDelete = new Promise<void>((resolve) => (finishDelete = resolve));
+    const mockApi = api();
+    const mark = { id: 'b', videoId: 'video-1', timeSeconds: 9, label: 'Spin', createdAt: 'x' };
+    vi.mocked(mockApi.listBookmarks).mockResolvedValueOnce([mark]).mockResolvedValueOnce([]);
+    vi.mocked(mockApi.deleteBookmark).mockReturnValueOnce(pendingDelete);
+    await renderPlayer(mockApi);
+    const remove = await screen.findByRole('button', { name: 'Delete Spin' });
+    remove.focus();
+    fireEvent.click(remove);
+    const label = screen.getByRole('textbox', { name: 'Label' });
+    label.focus();
+    await act(async () => finishDelete());
+    await waitFor(() => expect(mockApi.listBookmarks).toHaveBeenCalledTimes(2));
+    expect(document.activeElement).toBe(label);
+  });
+
+  it('keeps an initial load error after a bookmark is added successfully', async () => {
+    const mockApi = api();
+    vi.mocked(mockApi.getPlaybackSource).mockRejectedValue(new Error('source lookup failed'));
+    render(<Player api={mockApi} video={video} onClose={vi.fn()} />);
+    expect(await screen.findByText('source lookup failed')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add at current time' }));
+    await waitFor(() => expect(mockApi.addBookmark).toHaveBeenCalledOnce());
+    expect(screen.getByText('source lookup failed')).toBeInTheDocument();
   });
 
   it('clears a failed bookmark operation after the next bookmark operation succeeds', async () => {
@@ -388,6 +449,62 @@ describe('practice player interactions', () => {
     fireEvent.click(save);
     await waitFor(() => expect(mockApi.setPlaylistEntryLoop).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByText('loop save failed')).not.toBeInTheDocument());
+  });
+
+  it('clears a failed loop operation when clearing the entry loop succeeds', async () => {
+    const mockApi = api();
+    vi.mocked(mockApi.setPlaylistEntryLoop)
+      .mockRejectedValueOnce(new Error('loop operation failed'))
+      .mockResolvedValueOnce(undefined);
+    const entry: PlaylistEntry = {
+      id: 'e1',
+      playlistId: 'p',
+      position: 0,
+      videoId: 'video-1',
+      loopA: 1,
+      loopB: 2,
+      speed: 1,
+      title: 'First',
+      available: 1,
+    };
+    await renderPlayer(mockApi, {
+      playlist: { entries: [entry], index: 0, onChange: vi.fn() },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save loop to this entry' }));
+    expect(await screen.findByText('loop operation failed')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear entry loop' }));
+    await waitFor(() =>
+      expect(screen.queryByText('loop operation failed')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('clears a failed bookmark operation when an edit succeeds', async () => {
+    const mockApi = api();
+    const mark = { id: 'b', videoId: 'video-1', timeSeconds: 9, label: 'Turn', createdAt: 'x' };
+    vi.mocked(mockApi.listBookmarks).mockResolvedValue([mark]);
+    vi.mocked(mockApi.addBookmark).mockRejectedValueOnce(new Error('bookmark operation failed'));
+    await renderPlayer(mockApi);
+    fireEvent.click(screen.getByRole('button', { name: 'Add at current time' }));
+    expect(await screen.findByText('bookmark operation failed')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Turn' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(screen.queryByText('bookmark operation failed')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('clears a failed bookmark operation when a delete succeeds', async () => {
+    const mockApi = api();
+    const mark = { id: 'b', videoId: 'video-1', timeSeconds: 9, label: 'Turn', createdAt: 'x' };
+    vi.mocked(mockApi.listBookmarks).mockResolvedValueOnce([mark]).mockResolvedValueOnce([]);
+    vi.mocked(mockApi.addBookmark).mockRejectedValueOnce(new Error('bookmark operation failed'));
+    await renderPlayer(mockApi);
+    fireEvent.click(screen.getByRole('button', { name: 'Add at current time' }));
+    expect(await screen.findByText('bookmark operation failed')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Turn' }));
+    await waitFor(() =>
+      expect(screen.queryByText('bookmark operation failed')).not.toBeInTheDocument(),
+    );
   });
 
   it('applies playlist segments and navigates with ended, N, and P', async () => {
@@ -655,6 +772,17 @@ describe('practice player interactions', () => {
     expect(screen.queryByText('The element has no supported sources')).not.toBeInTheDocument();
   });
 
+  it('ignores a NotSupportedError from play when the media element has no error', async () => {
+    vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(
+      new DOMException('The element has no supported sources', 'NotSupportedError'),
+    );
+    await renderPlayer();
+    fireEvent.click(screen.getByRole('button', { name: 'Play / pause' }));
+    await waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByText('The element has no supported sources')).not.toBeInTheDocument();
+  });
+
   it('clears a code-2 playback error when the next same-video playlist entry plays', async () => {
     const entries: PlaylistEntry[] = [
       {
@@ -681,10 +809,112 @@ describe('practice player interactions', () => {
       },
     ];
     const props = { entries, onChange: vi.fn() };
+    const mockApi = api();
     const view = render(
-      <Player api={api()} video={video} onClose={vi.fn()} playlist={{ ...props, index: 0 }} />,
+      <Player api={mockApi} video={video} onClose={vi.fn()} playlist={{ ...props, index: 0 }} />,
     );
-    let media = await waitFor(() => {
+    const media = await waitFor(() => {
+      const element = view.container.querySelector('video');
+      if (!element) throw new Error('video not loaded');
+      return element;
+    });
+    Object.defineProperty(media, 'error', { configurable: true, value: { code: 2 } });
+    fireEvent.error(media);
+    expect(await screen.findByText(/Playback stopped.*drive is connected/)).toBeInTheDocument();
+    const sourceCallsBeforeRerender = vi.mocked(mockApi.getPlaybackSource).mock.calls.length;
+    view.rerender(
+      <Player api={mockApi} video={video} onClose={vi.fn()} playlist={{ ...props, index: 1 }} />,
+    );
+    expect(screen.queryByText(/Playback stopped.*drive is connected/)).not.toBeInTheDocument();
+    expect(mockApi.getPlaybackSource).toHaveBeenCalledTimes(sourceCallsBeforeRerender);
+  });
+
+  it('ignores a late media error from the previous same-video entry', async () => {
+    let resolveRefresh!: (source: PlaybackSource) => void;
+    const refresh = new Promise<PlaybackSource>((resolve) => (resolveRefresh = resolve));
+    const mockApi = api();
+    vi.mocked(mockApi.getPlaybackSource)
+      .mockResolvedValueOnce({
+        status: 'ready',
+        url: 'dl-media://location/location-1',
+        filename: 'basic.mp4',
+        location: '/Dance/basic.mp4',
+        frameRate: 25,
+      })
+      .mockReturnValueOnce(refresh);
+    const entries: PlaylistEntry[] = [
+      {
+        id: 'e1',
+        playlistId: 'p',
+        position: 0,
+        videoId: 'video-1',
+        loopA: null,
+        loopB: null,
+        speed: null,
+        title: 'First',
+        available: 1,
+      },
+      {
+        id: 'e2',
+        playlistId: 'p',
+        position: 1,
+        videoId: 'video-1',
+        loopA: null,
+        loopB: null,
+        speed: null,
+        title: 'Second',
+        available: 1,
+      },
+    ];
+    const props = { entries, onChange: vi.fn() };
+    const view = render(
+      <Player api={mockApi} video={video} onClose={vi.fn()} playlist={{ ...props, index: 0 }} />,
+    );
+    const media = await waitFor(() => {
+      const element = view.container.querySelector('video');
+      if (!element) throw new Error('video not loaded');
+      return element;
+    });
+    Object.defineProperty(media, 'error', { configurable: true, value: { code: 2 } });
+    fireEvent.error(media);
+    view.rerender(
+      <Player api={mockApi} video={video} onClose={vi.fn()} playlist={{ ...props, index: 1 }} />,
+    );
+    await act(async () =>
+      resolveRefresh({
+        status: 'ready',
+        url: 'dl-media://location/location-1',
+        filename: 'basic.mp4',
+        location: '/Dance/basic.mp4',
+        frameRate: 25,
+      }),
+    );
+    expect(screen.queryByText(/Playback stopped.*drive is connected/)).not.toBeInTheDocument();
+  });
+
+  it('keeps a playback-stopped message when the current entry loop changes', async () => {
+    const mockApi = api();
+    const entry: PlaylistEntry = {
+      id: 'e1',
+      playlistId: 'p',
+      position: 0,
+      videoId: 'video-1',
+      loopA: 1,
+      loopB: 2,
+      speed: 1,
+      title: 'First',
+      available: 1,
+    };
+    const props = { onChange: vi.fn() };
+    const view = render(
+      <Player
+        api={mockApi}
+        video={video}
+        onClose={vi.fn()}
+        playlist={{ ...props, entries: [entry], index: 0 }}
+      />,
+    );
+    const media = await waitFor(() => {
       const element = view.container.querySelector('video');
       if (!element) throw new Error('video not loaded');
       return element;
@@ -693,15 +923,14 @@ describe('practice player interactions', () => {
     fireEvent.error(media);
     expect(await screen.findByText(/Playback stopped.*drive is connected/)).toBeInTheDocument();
     view.rerender(
-      <Player api={api()} video={video} onClose={vi.fn()} playlist={{ ...props, index: 1 }} />,
+      <Player
+        api={mockApi}
+        video={video}
+        onClose={vi.fn()}
+        playlist={{ ...props, entries: [{ ...entry, loopA: null, loopB: null }], index: 0 }}
+      />,
     );
-    media = await waitFor(() => {
-      const element = view.container.querySelector('video');
-      if (!element) throw new Error('video not loaded');
-      return element;
-    });
-    fireEvent.playing(media);
-    expect(screen.queryByText(/Playback stopped.*drive is connected/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Playback stopped.*drive is connected/)).toBeInTheDocument();
   });
 
   it('shows offline volume and unsupported-format messages', async () => {

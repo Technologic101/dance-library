@@ -8,6 +8,9 @@ import type {
 } from '../shared/api';
 
 const speeds = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2];
+function matchesFilter(mark: Bookmark, filter: string) {
+  return !filter || Boolean(mark.label?.toLowerCase().includes(filter.toLowerCase()));
+}
 export function Player({
   api,
   video,
@@ -27,6 +30,7 @@ export function Player({
   const media = useRef<HTMLVideoElement>(null),
     dialog = useRef<HTMLElement>(null),
     bookmarkFilterInput = useRef<HTMLInputElement>(null),
+    bookmarkFilterRef = useRef(''),
     opener = useRef<HTMLElement | null>(null),
     editButtons = useRef(new Map<string, HTMLButtonElement>()),
     currentVideoId = useRef(video.id),
@@ -42,7 +46,8 @@ export function Player({
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]),
     [label, setLabel] = useState(''),
     [bookmarkFilter, setBookmarkFilter] = useState('');
-  const [error, setError] = useState<string | null>(null),
+  const [loadError, setLoadError] = useState<string | null>(null),
+    [error, setError] = useState<string | null>(null),
     [playError, setPlayError] = useState<string | null>(null),
     [formatError, setFormatError] = useState<string | null>(null);
   const [duration, setDuration] = useState(0),
@@ -55,10 +60,12 @@ export function Player({
   currentVideoId.current = video.id;
   currentEntryId.current = entry?.id;
   currentPlaybackKey.current = `${video.id}:${entry?.id ?? ''}`;
+  bookmarkFilterRef.current = bookmarkFilter;
   useEffect(() => {
     let active = true;
     setSource(null);
     setBookmarks([]);
+    setLoadError(null);
     setError(null);
     setPlayError(null);
     setFormatError(null);
@@ -74,7 +81,7 @@ export function Player({
       })
       .catch(
         (error: unknown) =>
-          active && setError(error instanceof Error ? error.message : String(error)),
+          active && setLoadError(error instanceof Error ? error.message : String(error)),
       );
     return () => {
       active = false;
@@ -84,8 +91,10 @@ export function Player({
     setA(entry?.loopA ?? null);
     setB(entry?.loopB ?? null);
     setSpeed(entry?.speed ?? 1);
-    setPlayError(null);
   }, [entry?.id, entry?.loopA, entry?.loopB, entry?.speed]);
+  useEffect(() => {
+    setPlayError(null);
+  }, [entry?.id]);
   useEffect(() => {
     const v = media.current;
     if (v) {
@@ -316,16 +325,14 @@ export function Player({
     speed,
     step,
   ]);
-  const filtered = bookmarks.filter(
-    (x) => !bookmarkFilter || x.label?.toLowerCase().includes(bookmarkFilter.toLowerCase()),
-  );
+  const filtered = bookmarks.filter((mark) => matchesFilter(mark, bookmarkFilter));
   useEffect(() => {
     if (editingBookmark && !filtered.some((mark) => mark.id === editingBookmark))
       setEditingBookmark(null);
   }, [editingBookmark, filtered]);
   const retry = async () => {
     const id = video.id;
-    setError(null);
+    setLoadError(null);
     setPlayError(null);
     setFormatError(null);
     setSource(null);
@@ -334,7 +341,7 @@ export function Player({
       if (currentVideoId.current === id) setSource(next);
     } catch (error) {
       if (currentVideoId.current === id)
-        setError(error instanceof Error ? error.message : String(error));
+        setLoadError(error instanceof Error ? error.message : String(error));
     }
   };
   const syncTimeline = (v: HTMLVideoElement) => {
@@ -416,9 +423,11 @@ export function Player({
             onPlaying={() => setPlayError(null)}
             onError={async (event) => {
               const id = video.id;
+              const playbackKey = currentPlaybackKey.current;
               const code = event.currentTarget.error?.code;
               const refreshed = await api.getPlaybackSource(id).catch(() => null);
-              if (currentVideoId.current !== id) return;
+              if (currentVideoId.current !== id || currentPlaybackKey.current !== playbackKey)
+                return;
               if (refreshed && refreshed.status !== 'ready') {
                 setSource(refreshed);
                 return;
@@ -478,6 +487,7 @@ export function Player({
       ) : null}
       {formatError ? <p role="alert">{formatError}</p> : null}
       {playError ? <p role="alert">{playError}</p> : null}
+      {loadError ? <p role="alert">{loadError}</p> : null}
       {error ? <p role="alert">{error}</p> : null}
       <div className="player-controls">
         <button
@@ -628,25 +638,29 @@ export function Player({
                   onSubmit={(event) => {
                     event.preventDefault();
                     const id = video.id;
+                    const affectedRow = event.currentTarget.closest('li');
                     void api
                       .updateBookmark(mark.id, mark.timeSeconds, editLabel)
                       .then(() => api.listBookmarks(id))
                       .then((marks) => {
                         if (currentVideoId.current === id) {
+                          const shouldMoveFocus =
+                            document.activeElement === document.body ||
+                            Boolean(affectedRow?.contains(document.activeElement));
                           setBookmarks(marks);
                           setError(null);
                           setEditingBookmark(null);
-                          queueMicrotask(() =>
+                          queueMicrotask(() => {
+                            if (!shouldMoveFocus) return;
                             (marks.some(
                               (item) =>
                                 item.id === mark.id &&
-                                (!bookmarkFilter ||
-                                  item.label?.toLowerCase().includes(bookmarkFilter.toLowerCase())),
+                                matchesFilter(item, bookmarkFilterRef.current),
                             )
                               ? editButtons.current.get(mark.id)
                               : bookmarkFilterInput.current
-                            )?.focus(),
-                          );
+                            )?.focus();
+                          });
                         }
                       })
                       .catch(report);
@@ -687,30 +701,38 @@ export function Player({
               )}
               <button
                 aria-label={`Delete ${mark.label || 'bookmark'}`}
-                onClick={() =>
+                onClick={(event) =>
                   void (() => {
                     const id = video.id;
+                    const affectedRow = event.currentTarget.closest('li');
                     return api
                       .deleteBookmark(mark.id)
                       .then(() => api.listBookmarks(id))
                       .then((marks) => {
                         if (currentVideoId.current === id) {
-                          const visible = marks.filter(
-                            (item) =>
-                              !bookmarkFilter ||
-                              item.label?.toLowerCase().includes(bookmarkFilter.toLowerCase()),
+                          const shouldMoveFocus =
+                            document.activeElement === document.body ||
+                            Boolean(affectedRow?.contains(document.activeElement));
+                          const visible = marks.filter((item) =>
+                            matchesFilter(item, bookmarkFilterRef.current),
                           );
-                          const deletedIndex = filtered.findIndex((item) => item.id === mark.id);
+                          const deletedIndex = Math.max(
+                            0,
+                            bookmarks
+                              .filter((item) => matchesFilter(item, bookmarkFilterRef.current))
+                              .findIndex((item) => item.id === mark.id),
+                          );
                           const focusMark = visible[Math.min(deletedIndex, visible.length - 1)];
                           setBookmarks(marks);
                           setError(null);
                           if (editingBookmark === mark.id) setEditingBookmark(null);
-                          queueMicrotask(() =>
+                          queueMicrotask(() => {
+                            if (!shouldMoveFocus) return;
                             (focusMark
                               ? editButtons.current.get(focusMark.id)
                               : bookmarkFilterInput.current
-                            )?.focus(),
-                          );
+                            )?.focus();
+                          });
                         }
                       })
                       .catch(report);
