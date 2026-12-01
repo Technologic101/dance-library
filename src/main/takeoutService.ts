@@ -112,7 +112,11 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
       videoId: row.id,
       title: row.title,
       albumNames: parsed.filter((name): name is string => typeof name === 'string').sort(),
-      wouldNeedCopying: Boolean(row.inTakeout && !row.onDrive),
+      wouldNeedCopying:
+        !row.onDrive && !row.inTakeout && row.hasUnverified
+          ? null
+          : Boolean(row.inTakeout && !row.onDrive),
+      hasUnverifiedCopies: Boolean(row.hasUnverified),
     };
     if (!row.onDrive && !row.inTakeout && row.hasUnverified) unverified.push(item);
     else if (row.onDrive && row.inTakeout) both.push(item);

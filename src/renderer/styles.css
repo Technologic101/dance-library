@@ -153,6 +153,19 @@ label {
   border-top: 1px solid #3a312c;
   padding-top: 1rem;
 }
+.takeout-actions {
+  margin-top: 1.5rem;
+  border-top: 1px solid #3a312c;
+  padding-top: 1rem;
+}
+.takeout-actions p {
+  color: #d9cfc6;
+  font-size: 0.85rem;
+}
+.takeout-actions button {
+  width: 100%;
+  margin-top: 0.45rem;
+}
 .playlists ol {
   padding-left: 1.5rem;
 }
@@ -524,6 +537,57 @@ h2 {
   accent-color: #e07a5f;
 }
 
+.report-intro,
+.report-bucket > p,
+.report-bucket li p {
+  margin: 0.25rem 0 0;
+  color: #d9cfc6;
+}
+.report-buckets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+.report-bucket {
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid #5a4d45;
+  border-radius: 8px;
+  background: #241d1a;
+}
+.report-count {
+  display: inline-block;
+  min-width: 1.5rem;
+  margin-left: 0.3rem;
+  padding: 0.05rem 0.35rem;
+  text-align: center;
+  border-radius: 999px;
+  background: #55483f;
+}
+.report-bucket ul {
+  list-style: none;
+  padding: 0;
+  margin: 0.75rem 0 0;
+}
+.report-bucket li {
+  padding: 0.65rem 0;
+  border-top: 1px solid #3a312c;
+  overflow-wrap: anywhere;
+}
+.report-unverified {
+  border-color: #d49a45;
+  background: #302719;
+}
+.report-unverified .report-count {
+  background: #715321;
+}
+.unknown-copy,
+.unverified-hint {
+  color: #ffd28c !important;
+  font-weight: 600;
+}
+
 footer {
   display: flex;
   justify-content: space-between;
@@ -549,5 +613,9 @@ footer {
 
   footer {
     flex-direction: column;
+  }
+
+  .report-buckets {
+    grid-template-columns: 1fr;
   }
 }

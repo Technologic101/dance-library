@@ -6,6 +6,7 @@ import type {
   AppHealth,
   BulkVideoUpdate,
   CatalogFacets,
+  ConsolidationReport,
   LibrarySummary,
   PlaylistEntry,
   VideoDetails,
@@ -99,6 +100,46 @@ const emptyFacets: CatalogFacets = {
   instructors: [],
   tags: [],
   libraries: [{ id: 'lib', label: 'dance' }],
+};
+
+const consolidationReport: ConsolidationReport = {
+  counts: { both: 1, driveOnly: 1, googleOnly: 1, unverified: 1 },
+  both: [
+    {
+      videoId: 'both',
+      title: 'Shared lesson.mp4',
+      albumNames: ['Weekend workshops'],
+      wouldNeedCopying: false,
+      hasUnverifiedCopies: true,
+    },
+  ],
+  driveOnly: [
+    {
+      videoId: 'drive',
+      title: 'Drive dance.mp4',
+      albumNames: [],
+      wouldNeedCopying: false,
+      hasUnverifiedCopies: false,
+    },
+  ],
+  googleOnly: [
+    {
+      videoId: 'google',
+      title: 'Google dance.mp4',
+      albumNames: ['Lisbon Socials', 'Favorites'],
+      wouldNeedCopying: true,
+      hasUnverifiedCopies: false,
+    },
+  ],
+  unverified: [
+    {
+      videoId: 'unknown',
+      title: 'Unverified dance.mp4',
+      albumNames: ['Mystery album'],
+      wouldNeedCopying: null,
+      hasUnverifiedCopies: true,
+    },
+  ],
 };
 
 function apiDetails(id: string): VideoDetails {
@@ -267,6 +308,97 @@ beforeEach(() => {
 });
 
 describe('App', () => {
+  it('imports a Takeout folder, shows scan progress, and opens all report buckets', async () => {
+    let progressListener:
+      | ((
+          progress: Parameters<
+            NonNullable<typeof window.danceLibrary>['onScanProgress']
+          >[0] extends (value: infer P) => void
+            ? P
+            : never,
+        ) => void)
+      | null = null;
+    let finishImport:
+      | ((
+          value: Awaited<ReturnType<NonNullable<typeof window.danceLibrary>['importTakeout']>>,
+        ) => void)
+      | null = null;
+    const importTakeout = vi.fn(
+      () =>
+        new Promise<Awaited<ReturnType<NonNullable<typeof window.danceLibrary>['importTakeout']>>>(
+          (resolve) => {
+            finishImport = resolve;
+          },
+        ),
+    );
+    api({
+      importTakeout,
+      onScanProgress: (listener) => {
+        progressListener = listener;
+        return () => {};
+      },
+    });
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Import Takeout folder' }));
+    expect(importTakeout).toHaveBeenCalledOnce();
+    act(() =>
+      progressListener?.({
+        state: 'running',
+        libraryId: 'takeout',
+        libraryLabel: 'Google Takeout',
+        discovered: 4,
+        completed: 2,
+        currentFile: 'Google dance.mp4',
+        message: 'Scanning Google dance.mp4',
+      }),
+    );
+    expect(screen.getByRole('progressbar', { name: 'Scan progress' })).toHaveProperty('value', 2);
+    expect(screen.getByRole('status').textContent).toContain('Scanning Google dance.mp4');
+
+    await act(async () => {
+      finishImport?.({
+        libraryId: 'takeout',
+        scan: {
+          libraries: 1,
+          discovered: 4,
+          added: 4,
+          updated: 0,
+          unchanged: 0,
+          linked: 0,
+          missing: 0,
+          offline: 0,
+          errors: 0,
+        },
+        sidecarsRead: 2,
+        albumReferences: 3,
+        report: consolidationReport,
+      });
+    });
+
+    expect(await screen.findByRole('heading', { name: 'Consolidation report' })).toBeTruthy();
+    for (const name of ['Both 1', 'Drive only 1', 'Google only 1', 'Unverified 1']) {
+      expect(screen.getByRole('heading', { name })).toBeTruthy();
+    }
+    expect(screen.getByText(/Albums: Lisbon Socials · Favorites/)).toBeTruthy();
+    expect(screen.getByText('Copy need unknown — identity is unverified.')).toBeTruthy();
+    expect(screen.getByText('Also has an unverified copy.')).toBeTruthy();
+  });
+
+  it('opens a saved consolidation report without importing', async () => {
+    const importTakeout = vi.fn(async () => null);
+    const getConsolidationReport = vi.fn(async () => consolidationReport);
+    api({ importTakeout, getConsolidationReport });
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+
+    expect(await screen.findByRole('heading', { name: 'Consolidation report' })).toBeTruthy();
+    expect(getConsolidationReport).toHaveBeenCalledOnce();
+    expect(importTakeout).not.toHaveBeenCalled();
+    expect(screen.getByText('Google dance.mp4')).toBeTruthy();
+  });
+
   it('reloads a saved playlist loop after close and preserves navigation during the save', async () => {
     let entries: PlaylistEntry[] = [
       {

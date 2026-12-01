@@ -4,6 +4,8 @@ import type {
   AddLibrariesResult,
   AppHealth,
   CatalogFacets,
+  ConsolidationItem,
+  ConsolidationReport,
   DanceLibraryApi,
   LibrarySummary,
   PlaylistEntry,
@@ -29,6 +31,7 @@ import { Playlists } from './Playlists';
 
 type ViewMode = 'grid' | 'list';
 type CatalogView = 'library' | 'excluded';
+type MainView = 'catalog' | 'report';
 
 export function App() {
   const api = window.danceLibrary;
@@ -61,6 +64,8 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   }));
   const [matchTotal, setMatchTotal] = useState<number | null>(null);
   const [catalogView, setCatalogView] = useState<CatalogView>('library');
+  const [mainView, setMainView] = useState<MainView>('catalog');
+  const [report, setReport] = useState<ConsolidationReport | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -389,6 +394,29 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     });
   }
 
+  async function onImportTakeout(): Promise<void> {
+    setNotice(null);
+    await runTask(async () => {
+      const result = await api.importTakeout();
+      if (!result) return;
+      setReport(result.report);
+      setMainView('report');
+    });
+  }
+
+  async function onOpenReport(): Promise<void> {
+    setBusy(true);
+    setLoadError(null);
+    try {
+      setReport(await api.getConsolidationReport());
+      setMainView('report');
+    } catch (caught) {
+      setLoadError(messageOf(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function onRemove(libraryId: string): Promise<void> {
     setNotice(null);
     await runTask(async () => {
@@ -550,6 +578,16 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
               </li>
             ))}
           </ul>
+          <section className="takeout-actions" aria-labelledby="takeout-heading">
+            <h2 id="takeout-heading">Google Takeout</h2>
+            <p>Compare an extracted Google Photos Takeout with the folders in this catalog.</p>
+            <button type="button" onClick={() => void onImportTakeout()} disabled={busy}>
+              Import Takeout folder
+            </button>
+            <button type="button" onClick={() => void onOpenReport()} disabled={busy}>
+              Open consolidation report
+            </button>
+          </section>
           <Playlists
             api={api}
             selectedIds={[...selected]}
@@ -560,178 +598,190 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
             }}
           />
         </aside>
-        <section className="catalog" aria-label="Videos">
-          <div className="catalog-head">
-            <h2>{heading(matchTotal, counts, catalogView, filtersAreActive(filters))}</h2>
-            <div className="view-toggle" role="group" aria-label="Catalog">
-              <button
-                type="button"
-                aria-pressed={catalogView === 'library'}
-                onClick={() => showCatalog('library')}
-              >
-                Library
-              </button>
-              <button
-                type="button"
-                aria-pressed={catalogView === 'excluded'}
-                onClick={() => showCatalog('excluded')}
-              >
-                Excluded{counts.excluded > 0 ? ` (${counts.excluded})` : ''}
-              </button>
-            </div>
-            <div className="view-toggle" role="group" aria-label="Layout">
-              <button type="button" aria-pressed={view === 'grid'} onClick={() => setView('grid')}>
-                Grid
-              </button>
-              <button type="button" aria-pressed={view === 'list'} onClick={() => setView('list')}>
-                List
-              </button>
-            </div>
-          </div>
-          {progress ? (
-            <div className="scan">
-              {progress.state === 'running' ? (
-                <progress
-                  value={progress.completed}
-                  max={Math.max(progress.discovered, 1)}
-                  aria-label="Scan progress"
-                />
-              ) : null}
-              <p role="status">{progress.message}</p>
-            </div>
-          ) : null}
-          {notice ? <p role="status">{notice}</p> : null}
-          {editNotice ? (
-            <div
-              ref={editNoticeRef}
-              tabIndex={-1}
-              role="status"
-              aria-live="polite"
-              className="edit-notice"
-            >
-              <span>{editNotice.message}</span>
-              {editNotice.canUndo ? (
-                <>
-                  <span aria-hidden="true"> · </span>
-                  <button
-                    type="button"
-                    disabled={busy || undoBusy || editorDirty}
-                    onClick={() => void undoEdit(editNotice.token)}
-                  >
-                    {editNotice.undoDescription ? `Undo ${editNotice.undoDescription}` : 'Undo'}
-                  </button>
-                </>
-              ) : null}
-            </div>
-          ) : null}
-          <FilterBar
-            facets={facets}
-            value={filters}
-            onChange={(next) => {
-              setFiltersAndResetPage(next);
-            }}
-          />
-          {loadError ? <p role="alert">{loadError}</p> : null}
-          {videos === null && !loadError ? <p role="status">Checking the runtime…</p> : null}
-          {videos && videos.length > 0 ? (
-            <div className="selection-bar">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={selected.size === videos.length}
-                  onChange={() => toggleAll(videos.map((video) => video.id))}
-                />
-                Select all
-              </label>
-              {catalogView === 'library' ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setEditingIds([...selected])}
-                    disabled={selected.size === 0}
-                  >
-                    Edit{selected.size > 1 ? ` (${selected.size})` : ''}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={selected.size !== 1}
-                    onClick={() => {
-                      const item = videos.find((v) => selected.has(v.id));
-                      if (item) setPlaying(item);
-                    }}
-                  >
-                    Play
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void onExclude()}
-                    disabled={busy || selected.size === 0}
-                  >
-                    Remove from library{selected.size > 0 ? ` (${selected.size})` : ''}
-                  </button>
-                </>
-              ) : (
+        {mainView === 'report' && report ? (
+          <ConsolidationReportView report={report} onClose={() => setMainView('catalog')} />
+        ) : (
+          <section className="catalog" aria-label="Videos">
+            <div className="catalog-head">
+              <h2>{heading(matchTotal, counts, catalogView, filtersAreActive(filters))}</h2>
+              <div className="view-toggle" role="group" aria-label="Catalog">
                 <button
                   type="button"
-                  onClick={() => void onRestore()}
-                  disabled={busy || selected.size === 0}
+                  aria-pressed={catalogView === 'library'}
+                  onClick={() => showCatalog('library')}
                 >
-                  Restore{selected.size > 0 ? ` (${selected.size})` : ''}
+                  Library
                 </button>
-              )}
+                <button
+                  type="button"
+                  aria-pressed={catalogView === 'excluded'}
+                  onClick={() => showCatalog('excluded')}
+                >
+                  Excluded{counts.excluded > 0 ? ` (${counts.excluded})` : ''}
+                </button>
+              </div>
+              <div className="view-toggle" role="group" aria-label="Layout">
+                <button
+                  type="button"
+                  aria-pressed={view === 'grid'}
+                  onClick={() => setView('grid')}
+                >
+                  Grid
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={view === 'list'}
+                  onClick={() => setView('list')}
+                >
+                  List
+                </button>
+              </div>
             </div>
-          ) : null}
-          {matchTotal != null && matchTotal > videoPageSize ? (
-            <div className="pager">
-              <button
-                type="button"
-                onClick={() => setPage((current) => current - 1)}
-                disabled={page === 0}
+            {progress ? (
+              <div className="scan">
+                {progress.state === 'running' ? (
+                  <progress
+                    value={progress.completed}
+                    max={Math.max(progress.discovered, 1)}
+                    aria-label="Scan progress"
+                  />
+                ) : null}
+                <p role="status">{progress.message}</p>
+              </div>
+            ) : null}
+            {notice ? <p role="status">{notice}</p> : null}
+            {editNotice ? (
+              <div
+                ref={editNoticeRef}
+                tabIndex={-1}
+                role="status"
+                aria-live="polite"
+                className="edit-notice"
               >
-                Previous
-              </button>
-              <span>
-                Showing {page * videoPageSize + 1}–
-                {Math.min(matchTotal, (page + 1) * videoPageSize)} of {matchTotal}
-              </span>
-              <button
-                type="button"
-                onClick={() => setPage((current) => current + 1)}
-                disabled={(page + 1) * videoPageSize >= matchTotal}
+                <span>{editNotice.message}</span>
+                {editNotice.canUndo ? (
+                  <>
+                    <span aria-hidden="true"> · </span>
+                    <button
+                      type="button"
+                      disabled={busy || undoBusy || editorDirty}
+                      onClick={() => void undoEdit(editNotice.token)}
+                    >
+                      {editNotice.undoDescription ? `Undo ${editNotice.undoDescription}` : 'Undo'}
+                    </button>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+            <FilterBar
+              facets={facets}
+              value={filters}
+              onChange={(next) => {
+                setFiltersAndResetPage(next);
+              }}
+            />
+            {loadError ? <p role="alert">{loadError}</p> : null}
+            {videos === null && !loadError ? <p role="status">Checking the runtime…</p> : null}
+            {videos && videos.length > 0 ? (
+              <div className="selection-bar">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={selected.size === videos.length}
+                    onChange={() => toggleAll(videos.map((video) => video.id))}
+                  />
+                  Select all
+                </label>
+                {catalogView === 'library' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setEditingIds([...selected])}
+                      disabled={selected.size === 0}
+                    >
+                      Edit{selected.size > 1 ? ` (${selected.size})` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={selected.size !== 1}
+                      onClick={() => {
+                        const item = videos.find((v) => selected.has(v.id));
+                        if (item) setPlaying(item);
+                      }}
+                    >
+                      Play
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void onExclude()}
+                      disabled={busy || selected.size === 0}
+                    >
+                      Remove from library{selected.size > 0 ? ` (${selected.size})` : ''}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void onRestore()}
+                    disabled={busy || selected.size === 0}
+                  >
+                    Restore{selected.size > 0 ? ` (${selected.size})` : ''}
+                  </button>
+                )}
+              </div>
+            ) : null}
+            {matchTotal != null && matchTotal > videoPageSize ? (
+              <div className="pager">
+                <button
+                  type="button"
+                  onClick={() => setPage((current) => current - 1)}
+                  disabled={page === 0}
+                >
+                  Previous
+                </button>
+                <span>
+                  Showing {page * videoPageSize + 1}–
+                  {Math.min(matchTotal, (page + 1) * videoPageSize)} of {matchTotal}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPage((current) => current + 1)}
+                  disabled={(page + 1) * videoPageSize >= matchTotal}
+                >
+                  Next
+                </button>
+              </div>
+            ) : null}
+            {videos && videos.length === 0 ? (
+              <p className="empty">
+                {filtersAreActive(filters)
+                  ? 'No videos match this search.'
+                  : catalogView === 'excluded'
+                    ? 'Nothing is excluded. Removed videos show up here and can be restored.'
+                    : 'No videos yet. Add a folder and the scan will fill this list.'}
+              </p>
+            ) : null}
+            {videos && videos.length > 0 ? (
+              <ul
+                ref={listRef}
+                role="listbox"
+                aria-multiselectable="true"
+                className={view === 'grid' ? 'video-grid' : 'video-list'}
               >
-                Next
-              </button>
-            </div>
-          ) : null}
-          {videos && videos.length === 0 ? (
-            <p className="empty">
-              {filtersAreActive(filters)
-                ? 'No videos match this search.'
-                : catalogView === 'excluded'
-                  ? 'Nothing is excluded. Removed videos show up here and can be restored.'
-                  : 'No videos yet. Add a folder and the scan will fill this list.'}
-            </p>
-          ) : null}
-          {videos && videos.length > 0 ? (
-            <ul
-              ref={listRef}
-              role="listbox"
-              aria-multiselectable="true"
-              className={view === 'grid' ? 'video-grid' : 'video-list'}
-            >
-              {videos.map((video, index) => (
-                <VideoCard
-                  key={video.id}
-                  video={video}
-                  selected={selected.has(video.id)}
-                  index={index}
-                  onToggle={() => toggleOne(video.id)}
-                  onSelect={(event) => selectVideo(video.id, index, event)}
-                />
-              ))}
-            </ul>
-          ) : null}
-        </section>
+                {videos.map((video, index) => (
+                  <VideoCard
+                    key={video.id}
+                    video={video}
+                    selected={selected.has(video.id)}
+                    index={index}
+                    onToggle={() => toggleOne(video.id)}
+                    onSelect={(event) => selectVideo(video.id, index, event)}
+                  />
+                ))}
+              </ul>
+            ) : null}
+          </section>
+        )}
       </div>
       {editingIds ? (
         <DetailPanel
@@ -803,6 +853,93 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         {healthError ? <p role="alert">{healthError}</p> : null}
       </footer>
     </div>
+  );
+}
+
+const reportBuckets: {
+  key: keyof Pick<ConsolidationReport, 'both' | 'driveOnly' | 'googleOnly' | 'unverified'>;
+  title: string;
+  description: string;
+}[] = [
+  { key: 'both', title: 'Both', description: 'Verified in Google Takeout and on a drive.' },
+  {
+    key: 'driveOnly',
+    title: 'Drive only',
+    description: 'Verified on a drive, but not in Google Takeout.',
+  },
+  {
+    key: 'googleOnly',
+    title: 'Google only',
+    description: 'Verified in Google Takeout and would need copying in a later approved plan.',
+  },
+  {
+    key: 'unverified',
+    title: 'Unverified',
+    description: 'Copy identity and copy need are unknown. These are not ready to copy.',
+  },
+];
+
+function ConsolidationReportView({
+  report,
+  onClose,
+}: {
+  report: ConsolidationReport;
+  onClose: () => void;
+}) {
+  return (
+    <main className="catalog consolidation-report" aria-labelledby="report-heading">
+      <div className="catalog-head">
+        <div>
+          <h2 id="report-heading">Consolidation report</h2>
+          <p className="report-intro">Report only. No files are copied or changed.</p>
+        </div>
+        <button type="button" onClick={onClose} aria-label="Close consolidation report">
+          Back to videos
+        </button>
+      </div>
+      <div className="report-buckets">
+        {reportBuckets.map((bucket) => (
+          <section
+            key={bucket.key}
+            className={`report-bucket${bucket.key === 'unverified' ? ' report-unverified' : ''}`}
+            aria-labelledby={`report-${bucket.key}`}
+          >
+            <h3 id={`report-${bucket.key}`}>
+              {bucket.title} <span className="report-count">{report.counts[bucket.key]}</span>
+            </h3>
+            <p>{bucket.description}</p>
+            {report[bucket.key].length ? (
+              <ul>
+                {report[bucket.key].map((item) => (
+                  <ReportItem
+                    key={item.videoId}
+                    item={item}
+                    unverified={bucket.key === 'unverified'}
+                  />
+                ))}
+              </ul>
+            ) : (
+              <p className="empty">No items.</p>
+            )}
+          </section>
+        ))}
+      </div>
+    </main>
+  );
+}
+
+function ReportItem({ item, unverified }: { item: ConsolidationItem; unverified: boolean }) {
+  return (
+    <li>
+      <strong>{item.title}</strong>
+      {item.albumNames.length ? <p>Albums: {item.albumNames.join(' · ')}</p> : null}
+      {unverified ? (
+        <p className="unknown-copy">Copy need unknown — identity is unverified.</p>
+      ) : null}
+      {!unverified && item.hasUnverifiedCopies ? (
+        <p className="unverified-hint">Also has an unverified copy.</p>
+      ) : null}
+    </li>
   );
 }
 
