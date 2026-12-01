@@ -40,6 +40,7 @@ export type LocationRecord = {
   fileCreatedAt: string | null;
   fileModifiedAt: string | null;
   presence: 'present' | 'missing';
+  identityVerified: number;
   sourceKind: 'folder' | 'takeout';
   createdAt: string;
 };
@@ -59,6 +60,7 @@ export type VideoRecord = {
   container: string | null;
   capturedAt: string | null;
   capturedAtSource: CaptureDateSource | null;
+  capturedAtLocationId: string | null;
   metadataCreatedAt: string | null;
   metadataError: string | null;
   thumbnailFile: string | null;
@@ -81,6 +83,7 @@ export type VideoWrite = {
   container: string | null;
   capturedAt: string | null;
   capturedAtSource: CaptureDateSource | null;
+  capturedAtLocationId: string | null;
   metadataCreatedAt: string | null;
   metadataError: string | null;
   thumbnailFile: string | null;
@@ -117,7 +120,7 @@ const LOCATION_SELECT = `
     id, video_id AS videoId, library_id AS libraryId, path, filename,
     volume_id AS volumeId, file_id AS fileId, size_bytes AS sizeBytes, mtime_ns AS mtimeNs,
     file_created_at AS fileCreatedAt, file_modified_at AS fileModifiedAt,
-    presence, source_kind AS sourceKind, created_at AS createdAt
+    presence, identity_verified AS identityVerified, source_kind AS sourceKind, created_at AS createdAt
   FROM video_locations
 `;
 
@@ -126,7 +129,8 @@ const VIDEO_SELECT = `
     id, content_hash AS contentHash, content_hash_kind AS contentHashKind, full_hash AS fullHash,
     size_bytes AS sizeBytes, duration_ms AS durationMs, width, height,
     video_codec AS videoCodec, frame_rate AS frameRate, frame_rate_probed AS frameRateProbed, container, captured_at AS capturedAt,
-    captured_at_source AS capturedAtSource, metadata_created_at AS metadataCreatedAt,
+    captured_at_source AS capturedAtSource, captured_at_location_id AS capturedAtLocationId,
+    metadata_created_at AS metadataCreatedAt,
     metadata_error AS metadataError, thumbnail_file AS thumbnailFile, excluded,
     created_at AS createdAt
   FROM videos
@@ -158,10 +162,12 @@ export function createRepository(db: Database.Database) {
     INSERT INTO videos (
       id, content_hash, content_hash_kind, full_hash, full_hash_kind, size_bytes,
       duration_ms, width, height, video_codec, frame_rate, frame_rate_probed, container, captured_at, captured_at_source,
+      captured_at_location_id,
       metadata_created_at, metadata_error, thumbnail_file, created_at, updated_at
     ) VALUES (
       @id, @contentHash, @contentHashKind, @fullHash, @fullHashKind, @sizeBytes,
       @durationMs, @width, @height, @videoCodec, @frameRate, 1, @container, @capturedAt, @capturedAtSource,
+      @capturedAtLocationId,
       @metadataCreatedAt, @metadataError, @thumbnailFile, @now, @now
     )
   `);
@@ -181,6 +187,7 @@ export function createRepository(db: Database.Database) {
       container = @container,
       captured_at = @capturedAt,
       captured_at_source = @capturedAtSource,
+      captured_at_location_id = @capturedAtLocationId,
       metadata_created_at = @metadataCreatedAt,
       metadata_error = @metadataError,
       thumbnail_file = COALESCE(@thumbnailFile, thumbnail_file),
@@ -211,6 +218,7 @@ export function createRepository(db: Database.Database) {
       file_modified_at = @fileModifiedAt,
       source_kind = @sourceKind,
       presence = 'present',
+      identity_verified = 1,
       last_scan_generation = @generation,
       updated_at = @now
     WHERE id = @id
@@ -389,6 +397,12 @@ export function createRepository(db: Database.Database) {
         now,
         videoId,
       );
+    },
+
+    markLocationUnverified(locationId: string, now: string): void {
+      db.prepare(
+        `UPDATE video_locations SET identity_verified = 0, updated_at = ? WHERE id = ?`,
+      ).run(now, locationId);
     },
 
     markMissingIds(ids: readonly string[], now: string): number {

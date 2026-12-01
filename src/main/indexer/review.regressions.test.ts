@@ -8,6 +8,7 @@ import { createScanDeps, statIndexedFile } from './fsDeps';
 import { pathKey } from './paths';
 import { scanLibrary, type IndexedStat, type ScanDeps } from './scan';
 import { describeWindowsPath, type Mount } from './volumes';
+import { consolidationReport } from '../takeoutService';
 
 const directories: string[] = [];
 const databases: Database.Database[] = [];
@@ -270,6 +271,85 @@ describe('review regressions', () => {
     expect(
       db.prepare(`SELECT size_bytes AS size, mtime_ns AS mtime FROM video_locations`).get(),
     ).toEqual({ size: replacement.size, mtime: replacement.mtimeNs });
+  });
+
+  it('restores a missing unchanged location even when its retry hash fails', async () => {
+    const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
+    databases.push(db);
+    addLibrary(db);
+    const first = largeDeps({ directories: ['D:\\dance'], files: [original] });
+    await scanLibrary(db, 'lib', first.deps, { thumbsDir: tempDir() });
+    db.prepare(`UPDATE video_locations SET presence = 'missing'`).run();
+
+    const failed = largeDeps({
+      directories: ['D:\\dance'],
+      files: [original],
+      failHash: new Set([original.path]),
+    });
+    const summary = await scanLibrary(db, 'lib', failed.deps, { thumbsDir: tempDir() });
+
+    expect(summary.errors).toBe(1);
+    expect(
+      db.prepare(`SELECT path, presence, identity_verified AS verified FROM video_locations`).get(),
+    ).toEqual({ path: original.path, presence: 'present', verified: 1 });
+  });
+
+  it('updates a renamed unchanged location even when its retry hash fails', async () => {
+    const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
+    databases.push(db);
+    addLibrary(db);
+    const first = largeDeps({ directories: ['D:\\dance'], files: [original] });
+    await scanLibrary(db, 'lib', first.deps, { thumbsDir: tempDir() });
+    db.prepare(`UPDATE videos SET metadata_error = 'retry'`).run();
+    const renamed = { ...original, path: 'D:\\dance\\renamed.mp4' };
+    const failed = largeDeps({
+      directories: ['D:\\dance'],
+      files: [renamed],
+      failHash: new Set([renamed.path]),
+    });
+    await scanLibrary(db, 'lib', failed.deps, { thumbsDir: tempDir() });
+
+    expect(db.prepare(`SELECT path, presence FROM video_locations`).get()).toEqual({
+      path: renamed.path,
+      presence: 'present',
+    });
+  });
+
+  it('does not report a changed location with a failed hash as a drive copy', async () => {
+    const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
+    databases.push(db);
+    db.prepare(
+      `INSERT INTO libraries (id, path, label, source_kind, created_at, updated_at)
+       VALUES ('lib', 'D:\\dance', 'dance', 'folder', 't', 't'),
+              ('takeout', 'T:\\takeout', 'takeout', 'takeout', 't', 't')`,
+    ).run();
+    const first = largeDeps({ directories: ['D:\\dance'], files: [original] });
+    await scanLibrary(db, 'lib', first.deps, { thumbsDir: tempDir() });
+    const videoId = (db.prepare(`SELECT id FROM videos`).get() as { id: string }).id;
+    db.prepare(
+      `INSERT INTO video_locations
+       (id, video_id, library_id, path, path_key, filename, source_kind, created_at, updated_at)
+       VALUES ('takeout-loc', ?, 'takeout', 'T:\\takeout\\lesson.mp4', 't:/takeout/lesson.mp4',
+               'lesson.mp4', 'takeout', 't', 't')`,
+    ).run(videoId);
+    const replacement = { ...original, size: original.size + 1, mtimeNs: '20' };
+    const failed = largeDeps({
+      directories: ['D:\\dance'],
+      files: [replacement],
+      failHash: new Set([replacement.path]),
+    });
+    await scanLibrary(db, 'lib', failed.deps, { thumbsDir: tempDir() });
+
+    expect(
+      db
+        .prepare(
+          `SELECT identity_verified AS verified FROM video_locations WHERE library_id = 'lib'`,
+        )
+        .get(),
+    ).toEqual({ verified: 0 });
+    const report = consolidationReport(db);
+    expect(report.counts).toEqual({ both: 0, driveOnly: 0, googleOnly: 1 });
+    expect(report.googleOnly[0]?.wouldNeedCopying).toBe(true);
   });
 
   it('retries a failed replacement even when a linked location clears the video error', async () => {

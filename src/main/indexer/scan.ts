@@ -310,7 +310,7 @@ export async function scanLibrary(
   return summary;
 }
 
-type IndexOutcome = 'added' | 'updated' | 'unchanged' | 'linked';
+type IndexOutcome = 'added' | 'updated' | 'unchanged' | 'linked' | 'errors';
 
 async function indexFile(
   repo: CatalogRepository,
@@ -414,8 +414,25 @@ async function indexFile(
     // must be hashed again on the next scan, even if another linked location
     // clears this transient error in the meantime.
     repo.noteError(boundVideo.id, hashError, deps.now());
+    const fingerprintMatches =
+      location.sizeBytes === stat.size && location.mtimeNs === stat.mtimeNs;
+    if (fingerprintMatches) {
+      repo.updateLocation(
+        locationWrite(
+          location.id,
+          location.videoId,
+          input,
+          stat,
+          filename,
+          deps,
+          location.volumeId,
+        ),
+      );
+    } else {
+      repo.markLocationUnverified(location.id, deps.now());
+    }
     input.seen.add(location.id);
-    return changedLocation(location, input.filePath, input.libraryId) ? 'updated' : 'unchanged';
+    return 'errors';
   }
   const hashChanged = Boolean(
     contentHash && boundVideo?.contentHash && boundVideo.contentHash !== contentHash,
@@ -459,6 +476,7 @@ async function indexFile(
     fileModifiedAt: stat.mtime,
   });
   let metadataCreatedAt = probed.metadataCreatedAt;
+  let retainedCaptureSupplier = false;
   if (target) {
     const targetLocations = repo.locationsForVideo(target.id);
     const oldFileTimeLocation =
@@ -479,10 +497,18 @@ async function indexFile(
       oldSourceKind,
       target.metadataCreatedAt,
     );
-    const reindexingSupplier = location != null && location.id === oldFileTimeLocation?.id;
-    if (newRank < oldRank || (newRank === oldRank && !reindexingSupplier)) {
+    const supplierPresent = target.capturedAtLocationId
+      ? targetLocations.some(
+          (item) => item.id === target.capturedAtLocationId && item.presence === 'present',
+        )
+      : oldFileTimeLocation != null;
+    const reindexingSupplier =
+      location != null &&
+      (location.id === target.capturedAtLocationId || location.id === oldFileTimeLocation?.id);
+    if (newRank < oldRank || (newRank === oldRank && supplierPresent && !reindexingSupplier)) {
       captured = { capturedAt: target.capturedAt, source: target.capturedAtSource };
       metadataCreatedAt = target.metadataCreatedAt;
+      retainedCaptureSupplier = true;
     }
   }
   const now = deps.now();
@@ -511,6 +537,11 @@ async function indexFile(
     } else if (mergeIds.length > 0 && repo.getVideo(videoId)) {
       repo.mergeVideos(videoId, mergeIds, now);
     }
+    const moved = !location
+      ? claimGoneLocation(repo, deps, videoId, input.seen, input.libraryId)
+      : null;
+    const kept = location ?? moved;
+    const locationId = kept?.id ?? randomUUID();
     const videoWrite = {
       id: videoId,
       // A transient hash failure proves nothing about identity. Retain the
@@ -528,6 +559,12 @@ async function indexFile(
       container: extensionOf(filename),
       capturedAt: captured.capturedAt,
       capturedAtSource: captured.source,
+      capturedAtLocationId:
+        captured.source === 'file_time'
+          ? retainedCaptureSupplier
+            ? (target?.capturedAtLocationId ?? null)
+            : locationId
+          : null,
       metadataCreatedAt,
       metadataError: hashError ?? plan.fullHashError ?? probed.error,
       thumbnailFile,
@@ -537,11 +574,6 @@ async function indexFile(
     if (existed) repo.updateVideoTechnical(videoWrite);
     else repo.insertVideo(videoWrite);
 
-    const moved = !location
-      ? claimGoneLocation(repo, deps, videoId, input.seen, input.libraryId)
-      : null;
-    const kept = location ?? moved;
-    const locationId = kept?.id ?? randomUUID();
     const write = locationWrite(locationId, videoId, input, stat, filename, deps, kept?.volumeId);
     if (location || moved) repo.updateLocation(write);
     else repo.insertLocation(write);
@@ -889,6 +921,7 @@ function canSkipProbe(
   deps: ScanDeps,
 ): boolean {
   if (location.presence !== 'present') return false;
+  if (!location.identityVerified) return false;
   if (location.sizeBytes !== stat.size || location.mtimeNs !== stat.mtimeNs) return false;
   if (!video.contentHash || video.metadataError) return false;
   if (!video.fullHash && !deps.hashCoversFile(location.sizeBytes ?? stat.size)) return false;

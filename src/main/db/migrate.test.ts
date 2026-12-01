@@ -104,7 +104,7 @@ describe('applyMigrations', () => {
 
 describe('migrate', () => {
   it('ships a contiguous list and applies it', () => {
-    expect(migrations.map((migration) => migration.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(migrations.map((migration) => migration.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     expect(migrations[0]?.name).toBe('001_init');
     expect(migrations[1]?.name).toBe('002_catalog');
     expect(migrations[2]?.name).toBe('003_content_identity');
@@ -114,6 +114,7 @@ describe('migrate', () => {
     expect(migrations[6]?.name).toBe('007_catalog_editing_fixes');
     expect(migrations[7]?.name).toBe('008_practice_player');
     expect(migrations[8]?.name).toBe('009_takeout');
+    expect(migrations[9]?.name).toBe('010_location_verification');
     const db = openMemory();
     expect(migrate(db)).toEqual([
       '001_init',
@@ -125,7 +126,37 @@ describe('migrate', () => {
       '007_catalog_editing_fixes',
       '008_practice_player',
       '009_takeout',
+      '010_location_verification',
     ]);
     expect(migrate(db)).toEqual([]);
+  });
+
+  it('upgrades a populated v9 catalog with verified locations and an inferred date supplier', () => {
+    const db = openMemory();
+    applyMigrations(db, migrations.slice(0, 9));
+    db.prepare(
+      `INSERT INTO libraries (id, path, label, created_at, updated_at)
+       VALUES ('lib', '/videos', 'videos', 't', 't')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO videos (id, captured_at, captured_at_source, created_at, updated_at)
+       VALUES ('video', '2020-01-02T00:00:00.000Z', 'file_time', 't', 't')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO video_locations
+       (id, video_id, library_id, path, path_key, filename, file_modified_at, created_at, updated_at)
+       VALUES ('location', 'video', 'lib', '/videos/clip.mp4', '/videos/clip.mp4', 'clip.mp4',
+               '2020-01-02T00:00:00.000Z', 't', 't')`,
+    ).run();
+
+    expect(migrate(db)).toEqual(['010_location_verification']);
+    expect(
+      db
+        .prepare(
+          `SELECT vl.identity_verified AS verified, v.captured_at_location_id AS supplier
+           FROM video_locations vl JOIN videos v ON v.id = vl.video_id`,
+        )
+        .get(),
+    ).toEqual({ verified: 1, supplier: 'location' });
   });
 });

@@ -168,6 +168,7 @@ describe('catalog editing', () => {
       container: 'mp4',
       capturedAt: null,
       capturedAtSource: null,
+      capturedAtLocationId: null,
       metadataCreatedAt: null,
       metadataError: null,
       thumbnailFile: null,

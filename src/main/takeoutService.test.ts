@@ -424,6 +424,59 @@ describe('Google Photos Takeout import and consolidation', () => {
     ]);
   });
 
+  it('does not resolve an untitled sidecar when a second unrelated original ties', async () => {
+    const root = fixture();
+    const takeout = path.join(root, 'takeout');
+    const prefix = 'x'.repeat(46);
+    for (const name of [`${prefix}1.mp4`, `${prefix}1-edited.mp4`, `${prefix}2.mp4`])
+      write(path.join(takeout, name), name);
+    write(
+      path.join(takeout, `${prefix}.json`),
+      JSON.stringify({ photoTakenTime: { timestamp: '1704164645' } }),
+    );
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    await createLibraryService(db, path.join(root, 'thumbs'), deps()).importTakeout(takeout);
+
+    expect(
+      db
+        .prepare(`SELECT COUNT(*) AS count FROM videos WHERE captured_at_source = 'metadata'`)
+        .get(),
+    ).toEqual({ count: 0 });
+  });
+
+  it('does not apply replacement sidecar metadata after the replacement hash fails', async () => {
+    const root = fixture();
+    const takeout = path.join(root, 'takeout');
+    const album = path.join(takeout, 'Album');
+    const video = path.join(album, 'clip.mp4');
+    const sidecar = path.join(album, 'clip.mp4.json');
+    write(video, 'old');
+    write(sidecar, JSON.stringify({ photoTakenTime: { timestamp: '1704164645' } }));
+    write(path.join(album, 'metadata.json'), JSON.stringify({ title: 'Old album' }));
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const custom = deps();
+    const service = createLibraryService(db, path.join(root, 'thumbs'), custom);
+    await service.importTakeout(takeout);
+
+    fs.writeFileSync(video, 'replacement-content');
+    fs.writeFileSync(sidecar, JSON.stringify({ photoTakenTime: { timestamp: '1704251045' } }));
+    fs.writeFileSync(path.join(album, 'metadata.json'), JSON.stringify({ title: 'New album' }));
+    custom.hash = async (file) => {
+      if (file === video) throw new Error('EIO');
+      return deps().hash(file);
+    };
+    await service.importTakeout(takeout);
+
+    expect(db.prepare(`SELECT captured_at AS date FROM videos`).get()).toEqual({
+      date: '2024-01-02T03:04:05.000Z',
+    });
+    expect(db.prepare(`SELECT name FROM takeout_location_albums`).all()).toEqual([
+      { name: 'Old album' },
+    ]);
+  });
+
   it('does not match a longer video to a shorter titled stem', async () => {
     const root = fixture();
     const takeout = path.join(root, 'takeout');
