@@ -29,6 +29,8 @@ const api: DanceLibraryApi = {
     ipcRenderer.invoke(IpcChannels.unlinkLessonDemo, lessonId, demoId),
   scanLibrary: (libraryId) => ipcRenderer.invoke(IpcChannels.scanLibrary, libraryId),
   scanAll: () => ipcRenderer.invoke(IpcChannels.scanAll),
+  importTakeout: () => ipcRenderer.invoke(IpcChannels.importTakeout),
+  getConsolidationReport: () => ipcRenderer.invoke(IpcChannels.consolidationReport),
   getPlaybackSource: (id) => ipcRenderer.invoke(IpcChannels.getPlaybackSource, id),
   listBookmarks: (id) => ipcRenderer.invoke(IpcChannels.listBookmarks, id),
   addBookmark: (id, time, label) => ipcRenderer.invoke(IpcChannels.addBookmark, id, time, label),

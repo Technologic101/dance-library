@@ -226,6 +226,105 @@ describe('review regressions', () => {
     expect(paths).toEqual([{ path: 'D:\\dance\\copy.mp4' }, { path: 'D:\\dance\\lesson.mp4' }]);
   });
 
+  it('keeps the confirmed location fingerprint until a failed replacement hash succeeds', async () => {
+    const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
+    databases.push(db);
+    addLibrary(db);
+    const first = largeDeps({ directories: ['D:\\dance'], files: [original] });
+    await scanLibrary(db, 'lib', first.deps, { thumbsDir: tempDir() });
+    const videoId = (db.prepare(`SELECT id FROM videos`).get() as { id: string }).id;
+
+    const replacement: FakeFile = {
+      ...original,
+      size: 9_000_000,
+      mtimeNs: '20',
+      hash: 'partial-new',
+      fullHash: 'full-new',
+    };
+    const failed = largeDeps({
+      directories: ['D:\\dance'],
+      files: [replacement],
+      failHash: new Set([replacement.path]),
+    });
+    failed.thumbs.add(`${videoId}.jpg`);
+    await scanLibrary(db, 'lib', failed.deps, { thumbsDir: tempDir() });
+
+    expect(
+      db
+        .prepare(
+          `SELECT size_bytes AS size, mtime_ns AS mtime FROM video_locations WHERE id =
+             (SELECT id FROM video_locations LIMIT 1)`,
+        )
+        .get(),
+    ).toEqual({ size: original.size, mtime: original.mtimeNs });
+    expect(db.prepare(`SELECT content_hash AS hash, size_bytes AS size FROM videos`).get()).toEqual(
+      { hash: original.hash, size: original.size },
+    );
+
+    const recovered = largeDeps({ directories: ['D:\\dance'], files: [replacement] });
+    recovered.thumbs.add(`${videoId}.jpg`);
+    await scanLibrary(db, 'lib', recovered.deps, { thumbsDir: tempDir() });
+    expect(db.prepare(`SELECT content_hash AS hash FROM videos ORDER BY hash`).all()).toEqual([
+      { hash: replacement.hash },
+    ]);
+    expect(
+      db.prepare(`SELECT size_bytes AS size, mtime_ns AS mtime FROM video_locations`).get(),
+    ).toEqual({ size: replacement.size, mtime: replacement.mtimeNs });
+  });
+
+  it('retries a failed replacement even when a linked location clears the video error', async () => {
+    const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
+    databases.push(db);
+    db.prepare(
+      `INSERT INTO libraries (id, path, label, created_at, updated_at)
+       VALUES ('lib', 'D:\\dance', 'dance', 't', 't'),
+              ('backup', 'D:\\backup', 'backup', 't', 't')`,
+    ).run();
+    const primary = { ...original };
+    const backup: FakeFile = { ...original, path: 'D:\\backup\\lesson.mp4', fileId: '2' };
+    const roots = ['D:\\dance', 'D:\\backup'];
+    const initial = largeDeps({ directories: roots, files: [primary, backup] });
+    await scanLibrary(db, 'lib', initial.deps, { thumbsDir: tempDir() });
+    const videoId = (db.prepare(`SELECT id FROM videos`).get() as { id: string }).id;
+    initial.thumbs.add(`${videoId}.jpg`);
+    await scanLibrary(db, 'backup', initial.deps, { thumbsDir: tempDir() });
+
+    const replacement: FakeFile = {
+      ...primary,
+      size: 9_000_000,
+      mtimeNs: '20',
+      hash: 'partial-new',
+      fullHash: 'full-new',
+    };
+    const failed = largeDeps({
+      directories: roots,
+      files: [replacement, backup],
+      failHash: new Set([replacement.path]),
+    });
+    failed.thumbs.add(`${videoId}.jpg`);
+    await scanLibrary(db, 'lib', failed.deps, { thumbsDir: tempDir() });
+
+    const backupScan = largeDeps({ directories: roots, files: [replacement, backup] });
+    backupScan.thumbs.add(`${videoId}.jpg`);
+    await scanLibrary(db, 'backup', backupScan.deps, { thumbsDir: tempDir() });
+    expect(db.prepare(`SELECT metadata_error AS error FROM videos`).get()).toEqual({ error: null });
+
+    const recovered = largeDeps({ directories: roots, files: [replacement, backup] });
+    recovered.thumbs.add(`${videoId}.jpg`);
+    await scanLibrary(db, 'lib', recovered.deps, { thumbsDir: tempDir() });
+    expect(db.prepare(`SELECT content_hash AS hash FROM videos ORDER BY hash`).all()).toEqual([
+      { hash: replacement.hash },
+      { hash: original.hash },
+    ]);
+    expect(
+      db
+        .prepare(
+          `SELECT size_bytes AS size, mtime_ns AS mtime FROM video_locations WHERE library_id = 'lib'`,
+        )
+        .get(),
+    ).toEqual({ size: replacement.size, mtime: replacement.mtimeNs });
+  });
+
   it('does not write the same full hash onto two rows (B2)', async () => {
     const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
     databases.push(db);

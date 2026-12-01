@@ -198,6 +198,13 @@ function api(overrides: Partial<NonNullable<typeof window.danceLibrary>> = {}) {
       offline: 0,
       errors: 0,
     }),
+    importTakeout: async () => null,
+    getConsolidationReport: async () => ({
+      counts: { both: 0, driveOnly: 0, googleOnly: 0 },
+      both: [],
+      driveOnly: [],
+      googleOnly: [],
+    }),
     onScanProgress: () => () => {},
     getPlaybackSource: async () => ({
       status: 'ready' as const,

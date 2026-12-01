@@ -153,6 +153,41 @@ describe('createLibraryService', () => {
     expect(duplicate.skipped.map((item) => item.message).join(' ')).toMatch(/inside a folder/);
   });
 
+  it('does not read Takeout metadata after a single-library scan reports offline', async () => {
+    const root = tempDir();
+    const video = path.join(root, 'clip.mp4');
+    fs.writeFileSync(video, 'clip');
+    fs.writeFileSync(
+      `${video}.json`,
+      JSON.stringify({ photoTakenTime: { timestamp: '1704164645' } }),
+    );
+    const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
+    databases.push(db);
+    db.prepare(
+      `INSERT INTO libraries (
+         id, path, label, source_kind, availability, created_at, updated_at
+       ) VALUES ('takeout', ?, 'Takeout', 'takeout', 'online', 't', 't')`,
+    ).run(root);
+    db.prepare(
+      `INSERT INTO videos (
+         id, captured_at, captured_at_source, created_at, updated_at
+       ) VALUES ('video', '2019-01-02T00:00:00.000Z', 'file_time', 't', 't')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO video_locations (
+         id, video_id, library_id, path, path_key, filename, presence, created_at, updated_at
+       ) VALUES ('location', 'video', 'takeout', ?, ?, 'clip.mp4', 'present', 't', 't')`,
+    ).run(video, video.normalize('NFC'));
+    const offline = idleDeps();
+    offline.isDirectory = () => false;
+    const service = createLibraryService(db, tempDir(), offline);
+    const result = await service.scanLibrary('takeout');
+    expect(result.offline).toBe(1);
+    expect(db.prepare(`SELECT captured_at AS date FROM videos`).get()).toEqual({
+      date: '2019-01-02T00:00:00.000Z',
+    });
+  });
+
   it('removes a folder from the catalog and leaves the video file alone', async () => {
     const root = tempDir();
     const source = path.join(root, 'videos');

@@ -24,6 +24,7 @@ export type LibraryRecord = {
   scanGeneration: number;
   lastScannedAt: string | null;
   lastError: string | null;
+  sourceKind: 'folder' | 'takeout';
 };
 
 export type LocationRecord = {
@@ -39,6 +40,7 @@ export type LocationRecord = {
   fileCreatedAt: string | null;
   fileModifiedAt: string | null;
   presence: 'present' | 'missing';
+  sourceKind: 'folder' | 'takeout';
   createdAt: string;
 };
 
@@ -98,13 +100,15 @@ export type LocationWrite = {
   fileCreatedAt: string | null;
   fileModifiedAt: string | null;
   generation: number;
+  sourceKind: 'folder' | 'takeout';
   now: string;
 };
 
 const LIBRARY_SELECT = `
   SELECT
     id, path, volume_id AS volumeId, volume_rel_path AS volumeRelPath, label, availability,
-    scan_generation AS scanGeneration, last_scanned_at AS lastScannedAt, last_error AS lastError
+    scan_generation AS scanGeneration, last_scanned_at AS lastScannedAt, last_error AS lastError,
+    source_kind AS sourceKind
   FROM libraries
 `;
 
@@ -113,7 +117,7 @@ const LOCATION_SELECT = `
     id, video_id AS videoId, library_id AS libraryId, path, filename,
     volume_id AS volumeId, file_id AS fileId, size_bytes AS sizeBytes, mtime_ns AS mtimeNs,
     file_created_at AS fileCreatedAt, file_modified_at AS fileModifiedAt,
-    presence, created_at AS createdAt
+    presence, source_kind AS sourceKind, created_at AS createdAt
   FROM video_locations
 `;
 
@@ -134,8 +138,8 @@ export function createRepository(db: Database.Database) {
   const libraryById = db.prepare(`${LIBRARY_SELECT} WHERE id = ?`);
   const libraries = db.prepare(`${LIBRARY_SELECT} ORDER BY label COLLATE NOCASE, path`);
   const insertLibraryStmt = db.prepare(`
-    INSERT INTO libraries (id, path, label, availability, created_at, updated_at)
-    VALUES (@id, @path, @label, 'online', @now, @now)
+    INSERT INTO libraries (id, path, label, availability, source_kind, created_at, updated_at)
+    VALUES (@id, @path, @label, 'online', @sourceKind, @now, @now)
   `);
   const locationsByIdentity = db.prepare(
     `${LOCATION_SELECT} WHERE volume_id = ? AND file_id = ? ORDER BY created_at, id`,
@@ -186,10 +190,10 @@ export function createRepository(db: Database.Database) {
   const insertLocationStmt = db.prepare(`
     INSERT INTO video_locations (
       id, video_id, library_id, path, path_key, filename, volume_id, file_id, size_bytes, mtime_ns,
-      file_created_at, file_modified_at, presence, last_scan_generation, created_at, updated_at
+      file_created_at, file_modified_at, presence, source_kind, last_scan_generation, created_at, updated_at
     ) VALUES (
       @id, @videoId, @libraryId, @path, @pathKey, @filename, @volumeId, @fileId, @sizeBytes, @mtimeNs,
-      @fileCreatedAt, @fileModifiedAt, 'present', @generation, @now, @now
+      @fileCreatedAt, @fileModifiedAt, 'present', @sourceKind, @generation, @now, @now
     )
   `);
   const updateLocationStmt = db.prepare(`
@@ -205,6 +209,7 @@ export function createRepository(db: Database.Database) {
       mtime_ns = @mtimeNs,
       file_created_at = @fileCreatedAt,
       file_modified_at = @fileModifiedAt,
+      source_kind = @sourceKind,
       presence = 'present',
       last_scan_generation = @generation,
       updated_at = @now
@@ -220,8 +225,14 @@ export function createRepository(db: Database.Database) {
       return libraries.all() as LibraryRecord[];
     },
 
-    insertLibrary(input: { id: string; path: string; label: string; now: string }): LibraryRecord {
-      insertLibraryStmt.run(input);
+    insertLibrary(input: {
+      id: string;
+      path: string;
+      label: string;
+      now: string;
+      sourceKind?: 'folder' | 'takeout';
+    }): LibraryRecord {
+      insertLibraryStmt.run({ ...input, sourceKind: input.sourceKind ?? 'folder' });
       const library = libraryById.get(input.id) as LibraryRecord | undefined;
       if (!library) throw new Error('Library insert did not persist');
       return library;

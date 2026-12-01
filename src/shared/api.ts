@@ -34,6 +34,8 @@ export const IpcChannels = {
   removePlaylistEntry: 'playlist-entries:remove',
   movePlaylistEntry: 'playlist-entries:move',
   setPlaylistEntryLoop: 'playlist-entries:loop',
+  importTakeout: 'takeout:import',
+  consolidationReport: 'takeout:report',
 } as const;
 
 export type DatabaseHealth = {
@@ -249,6 +251,27 @@ export type ScanSummary = {
   errors: number;
 };
 
+export type ConsolidationItem = {
+  videoId: string;
+  title: string;
+  albumNames: string[];
+  /** Reporting flag only. This slice never copies a file. */
+  wouldNeedCopying: boolean;
+};
+export type ConsolidationReport = {
+  counts: { both: number; driveOnly: number; googleOnly: number };
+  both: ConsolidationItem[];
+  driveOnly: ConsolidationItem[];
+  googleOnly: ConsolidationItem[];
+};
+export type TakeoutImportResult = {
+  libraryId: string;
+  scan: ScanSummary;
+  sidecarsRead: number;
+  albumReferences: number;
+  report: ConsolidationReport;
+};
+
 export type SkippedFolder = {
   path: string;
   message: string;
@@ -322,6 +345,9 @@ export type DanceLibraryApi = {
   unlinkLessonDemo: (lessonId: string, demoId: string) => Promise<void>;
   scanLibrary: (libraryId: string) => Promise<ScanSummary>;
   scanAll: () => Promise<ScanSummary>;
+  /** Picks one already-extracted Google Takeout folder and indexes it in place. */
+  importTakeout: () => Promise<TakeoutImportResult | null>;
+  getConsolidationReport: () => Promise<ConsolidationReport>;
   onScanProgress: (listener: (progress: ScanProgress) => void) => () => void;
   getPlaybackSource: (videoId: string) => Promise<PlaybackSource>;
   listBookmarks: (videoId: string) => Promise<Bookmark[]>;

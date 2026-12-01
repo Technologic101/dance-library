@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import type { ScanProgress, ScanSummary } from '../../shared/api';
-import { chooseCaptureDate } from './captureDate';
+import { chooseCaptureDate, type CaptureDateSource } from './captureDate';
 import { FULL_HASH_KIND } from './contentHash';
 import { pathsEqual } from './paths';
 import { clipError } from './process';
@@ -97,6 +97,17 @@ export function mergeScanSummary(total: ScanSummary, part: ScanSummary): void {
   total.missing += part.missing;
   total.offline += part.offline;
   total.errors += part.errors;
+}
+
+function captureSourceRank(
+  source: CaptureDateSource | null,
+  sourceKind: 'folder' | 'takeout',
+  metadataCreatedAt: string | null,
+): number {
+  if (source === 'metadata') return metadataCreatedAt ? 4 : 1;
+  if (source === 'filename') return 3;
+  if (source === 'file_time') return sourceKind === 'folder' ? 2 : 1;
+  return 0;
 }
 
 /**
@@ -245,6 +256,7 @@ export async function scanLibrary(
     try {
       const outcome = await indexFile(repo, deps, options.thumbsDir, {
         libraryId: library.id,
+        sourceKind: library.sourceKind,
         generation,
         filePath: file,
         seen,
@@ -304,7 +316,13 @@ async function indexFile(
   repo: CatalogRepository,
   deps: ScanDeps,
   thumbsDir: string,
-  input: { libraryId: string; generation: number; filePath: string; seen: Set<string> },
+  input: {
+    libraryId: string;
+    sourceKind: 'folder' | 'takeout';
+    generation: number;
+    filePath: string;
+    seen: Set<string>;
+  },
 ): Promise<IndexOutcome | null> {
   let stat: IndexedStat;
   try {
@@ -390,6 +408,15 @@ async function indexFile(
   }
 
   const boundVideo = location ? repo.getVideo(location.videoId) : currentVideo;
+  if (hashError && location && boundVideo) {
+    // A failed read says nothing about the file's new identity. Keep the last
+    // confirmed location fingerprint and every video field so the changed file
+    // must be hashed again on the next scan, even if another linked location
+    // clears this transient error in the meantime.
+    repo.noteError(boundVideo.id, hashError, deps.now());
+    input.seen.add(location.id);
+    return changedLocation(location, input.filePath, input.libraryId) ? 'updated' : 'unchanged';
+  }
   const hashChanged = Boolean(
     contentHash && boundVideo?.contentHash && boundVideo.contentHash !== contentHash,
   );
@@ -425,12 +452,39 @@ async function indexFile(
   }
 
   const probed = await probeFile(input.filePath, deps);
-  const captured = chooseCaptureDate({
+  let captured = chooseCaptureDate({
     metadataCreatedAt: probed.metadataCreatedAt,
     filename,
-    fileCreatedAt: stat.birthtime,
+    fileCreatedAt: input.sourceKind === 'takeout' ? null : stat.birthtime,
     fileModifiedAt: stat.mtime,
   });
+  let metadataCreatedAt = probed.metadataCreatedAt;
+  if (target) {
+    const targetLocations = repo.locationsForVideo(target.id);
+    const oldFileTimeLocation =
+      target.capturedAtSource === 'file_time'
+        ? targetLocations.find(
+            (item) =>
+              item.fileCreatedAt === target.capturedAt || item.fileModifiedAt === target.capturedAt,
+          )
+        : null;
+    const oldSourceKind = oldFileTimeLocation
+      ? oldFileTimeLocation.sourceKind
+      : targetLocations.some((item) => item.sourceKind === 'folder')
+        ? 'folder'
+        : 'takeout';
+    const newRank = captureSourceRank(captured.source, input.sourceKind, probed.metadataCreatedAt);
+    const oldRank = captureSourceRank(
+      target.capturedAtSource,
+      oldSourceKind,
+      target.metadataCreatedAt,
+    );
+    const reindexingSupplier = location != null && location.id === oldFileTimeLocation?.id;
+    if (newRank < oldRank || (newRank === oldRank && !reindexingSupplier)) {
+      captured = { capturedAt: target.capturedAt, source: target.capturedAtSource };
+      metadataCreatedAt = target.metadataCreatedAt;
+    }
+  }
   const now = deps.now();
   const thumbId = target?.id ?? randomUUID();
   const thumbnailFile = await writeVideoThumbnail(
@@ -459,10 +513,12 @@ async function indexFile(
     }
     const videoWrite = {
       id: videoId,
-      contentHash,
-      contentHashKind,
-      fullHash: plan.fullHash,
-      fullHashKind: plan.fullHash ? FULL_HASH_KIND : null,
+      // A transient hash failure proves nothing about identity. Retain the
+      // last good hashes so a later successful scan can detect replacement.
+      contentHash: contentHash ?? target?.contentHash ?? null,
+      contentHashKind: contentHashKind ?? target?.contentHashKind ?? null,
+      fullHash: plan.fullHash ?? target?.fullHash ?? null,
+      fullHashKind: plan.fullHash || target?.fullHash ? FULL_HASH_KIND : null,
       sizeBytes: stat.size,
       durationMs: probed.durationMs,
       width: probed.width,
@@ -472,7 +528,7 @@ async function indexFile(
       container: extensionOf(filename),
       capturedAt: captured.capturedAt,
       capturedAtSource: captured.source,
-      metadataCreatedAt: probed.metadataCreatedAt,
+      metadataCreatedAt,
       metadataError: hashError ?? plan.fullHashError ?? probed.error,
       thumbnailFile,
       now,
@@ -778,7 +834,12 @@ async function writeVideoThumbnail(
 function locationWrite(
   id: string,
   videoId: string,
-  input: { libraryId: string; generation: number; filePath: string },
+  input: {
+    libraryId: string;
+    sourceKind: 'folder' | 'takeout';
+    generation: number;
+    filePath: string;
+  },
   stat: IndexedStat,
   filename: string,
   deps: ScanDeps,
@@ -796,6 +857,7 @@ function locationWrite(
     mtimeNs: stat.mtimeNs,
     fileCreatedAt: isoOrNull(stat.birthtime),
     fileModifiedAt: isoOrNull(stat.mtime),
+    sourceKind: input.sourceKind,
     generation: input.generation,
     now: deps.now(),
   };
@@ -826,6 +888,7 @@ function canSkipProbe(
   stat: IndexedStat,
   deps: ScanDeps,
 ): boolean {
+  if (location.presence !== 'present') return false;
   if (location.sizeBytes !== stat.size || location.mtimeNs !== stat.mtimeNs) return false;
   if (!video.contentHash || video.metadataError) return false;
   if (!video.fullHash && !deps.hashCoversFile(location.sizeBytes ?? stat.size)) return false;
