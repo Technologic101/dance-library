@@ -39,6 +39,7 @@ import {
   bookmarkLabel,
   finiteTime,
   moveDelta,
+  noArguments,
 } from './ipcValidation';
 
 if (started) app.quit();
@@ -218,6 +219,24 @@ function registerIpc(service: LibraryService, practice: PracticeService): void {
 
   ipcMain.handle(IpcChannels.scanAll, (): Promise<ScanSummary> => {
     return service.scanAll(broadcastProgress);
+  });
+  ipcMain.handle(IpcChannels.importTakeout, async (_event, ...args: unknown[]) => {
+    noArguments(args);
+    const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    const options: OpenDialogOptions = {
+      title: 'Import extracted Google Photos Takeout',
+      buttonLabel: 'Import Takeout',
+      properties: ['openDirectory'],
+    };
+    const picked = parent
+      ? await dialog.showOpenDialog(parent, options)
+      : await dialog.showOpenDialog(options);
+    if (picked.canceled || !picked.filePaths[0]) return null;
+    return service.importTakeout(picked.filePaths[0], broadcastProgress);
+  });
+  ipcMain.handle(IpcChannels.consolidationReport, (_event, ...args: unknown[]) => {
+    noArguments(args);
+    return service.consolidationReport();
   });
   ipcMain.handle(IpcChannels.getPlaybackSource, (_e, id) =>
     practice.getPlaybackSource(videoId(id)),

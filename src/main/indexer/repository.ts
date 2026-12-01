@@ -24,6 +24,7 @@ export type LibraryRecord = {
   scanGeneration: number;
   lastScannedAt: string | null;
   lastError: string | null;
+  sourceKind: 'folder' | 'takeout';
 };
 
 export type LocationRecord = {
@@ -104,7 +105,8 @@ export type LocationWrite = {
 const LIBRARY_SELECT = `
   SELECT
     id, path, volume_id AS volumeId, volume_rel_path AS volumeRelPath, label, availability,
-    scan_generation AS scanGeneration, last_scanned_at AS lastScannedAt, last_error AS lastError
+    scan_generation AS scanGeneration, last_scanned_at AS lastScannedAt, last_error AS lastError,
+    source_kind AS sourceKind
   FROM libraries
 `;
 
@@ -134,8 +136,8 @@ export function createRepository(db: Database.Database) {
   const libraryById = db.prepare(`${LIBRARY_SELECT} WHERE id = ?`);
   const libraries = db.prepare(`${LIBRARY_SELECT} ORDER BY label COLLATE NOCASE, path`);
   const insertLibraryStmt = db.prepare(`
-    INSERT INTO libraries (id, path, label, availability, created_at, updated_at)
-    VALUES (@id, @path, @label, 'online', @now, @now)
+    INSERT INTO libraries (id, path, label, availability, source_kind, created_at, updated_at)
+    VALUES (@id, @path, @label, 'online', @sourceKind, @now, @now)
   `);
   const locationsByIdentity = db.prepare(
     `${LOCATION_SELECT} WHERE volume_id = ? AND file_id = ? ORDER BY created_at, id`,
@@ -220,8 +222,14 @@ export function createRepository(db: Database.Database) {
       return libraries.all() as LibraryRecord[];
     },
 
-    insertLibrary(input: { id: string; path: string; label: string; now: string }): LibraryRecord {
-      insertLibraryStmt.run(input);
+    insertLibrary(input: {
+      id: string;
+      path: string;
+      label: string;
+      now: string;
+      sourceKind?: 'folder' | 'takeout';
+    }): LibraryRecord {
+      insertLibraryStmt.run({ ...input, sourceKind: input.sourceKind ?? 'folder' });
       const library = libraryById.get(input.id) as LibraryRecord | undefined;
       if (!library) throw new Error('Library insert did not persist');
       return library;

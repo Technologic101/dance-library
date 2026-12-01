@@ -15,11 +15,14 @@ import type {
   BulkVideoUpdate,
   CatalogValueKind,
   VideoUpdate,
+  TakeoutImportResult,
+  ConsolidationReport,
 } from '../shared/api';
 import { createCatalogEditor } from './catalogEditing';
 import { createScanDeps } from './indexer/fsDeps';
 import { createRepository, type CatalogRepository } from './indexer/repository';
 import { emptyScanSummary, mergeScanSummary, scanLibrary, type ScanDeps } from './indexer/scan';
+import { applyTakeoutMetadata, consolidationReport, takeoutResult } from './takeoutService';
 
 type ScanListener = (progress: ScanProgress) => void;
 
@@ -168,7 +171,44 @@ export function createLibraryService(
     },
 
     scanLibrary(id: string, onProgress?: ScanListener): Promise<ScanSummary> {
-      return enqueue(() => scanLibrary(db, id, deps, { thumbsDir, onProgress }));
+      return enqueue(async () => {
+        const result = await scanLibrary(db, id, deps, { thumbsDir, onProgress });
+        const library = repo.getLibrary(id);
+        if (library?.sourceKind === 'takeout')
+          await applyTakeoutMetadata(db, library.path, library.id);
+        return result;
+      });
+    },
+
+    importTakeout(folder: string, onProgress?: ScanListener): Promise<TakeoutImportResult> {
+      return enqueue(async () => {
+        const resolved = path.resolve(folder);
+        if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory())
+          throw new Error('That Takeout folder does not exist.');
+        let library = repo
+          .listLibraries()
+          .find((item) => canonical(item.path) === canonical(resolved));
+        if (library && library.sourceKind !== 'takeout')
+          throw new Error('That folder is already a regular drive library.');
+        if (!library) {
+          const rejection = rejectionMessage(repo, resolved);
+          if (rejection) throw new Error(rejection);
+          library = repo.insertLibrary({
+            id: randomUUID(),
+            path: resolved,
+            label: `Google Takeout — ${libraryLabel(resolved)}`,
+            sourceKind: 'takeout',
+            now: new Date().toISOString(),
+          });
+        }
+        const scan = await scanLibrary(db, library.id, deps, { thumbsDir, onProgress });
+        const metadata = await applyTakeoutMetadata(db, resolved, library.id);
+        return takeoutResult(library.id, scan, metadata, consolidationReport(db));
+      });
+    },
+
+    consolidationReport(): ConsolidationReport {
+      return consolidationReport(db);
     },
 
     scanAll(onProgress?: ScanListener): Promise<ScanSummary> {
@@ -192,6 +232,8 @@ export function createLibraryService(
             summary,
             await scanLibrary(db, library.id, deps, { thumbsDir, onProgress }),
           );
+          if (library.sourceKind === 'takeout')
+            await applyTakeoutMetadata(db, library.path, library.id);
         }
         return summary;
       });
