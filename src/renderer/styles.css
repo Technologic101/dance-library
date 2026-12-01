@@ -582,9 +582,9 @@ h2 {
 .report-unverified .report-count {
   background: #715321;
 }
-.unknown-copy,
-.unverified-hint {
-  color: #ffd28c !important;
+.report-bucket li .unknown-copy,
+.report-bucket li .unverified-hint {
+  color: #ffd28c;
   font-weight: 600;
 }
 

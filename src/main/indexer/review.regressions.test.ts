@@ -566,7 +566,7 @@ describe('review regressions', () => {
     ).toEqual({ verified: 0 });
     const report = consolidationReport(db);
     expect(report.counts).toEqual({ both: 0, driveOnly: 0, googleOnly: 1, unverified: 0 });
-    expect(report.googleOnly[0]?.wouldNeedCopying).toBe(true);
+    expect(report.googleOnly[0]?.wouldNeedCopying).toBeNull();
   });
 
   it('marks an existing location unverified when the file becomes zero bytes', async () => {

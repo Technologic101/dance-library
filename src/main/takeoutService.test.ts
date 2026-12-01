@@ -124,6 +124,29 @@ describe('Google Photos Takeout import and consolidation', () => {
     });
   });
 
+  it('marks copy need unknown when a Google-only item has an unverified drive location', async () => {
+    const root = fixture();
+    const drive = path.join(root, 'drive');
+    const takeout = path.join(root, 'takeout');
+    write(path.join(drive, 'shared.mp4'), 'shared');
+    write(path.join(takeout, 'shared.mp4'), 'shared');
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const service = createLibraryService(db, path.join(root, 'thumbs'), deps());
+    await service.addPaths([drive]);
+    await service.importTakeout(takeout);
+    db.prepare(
+      `UPDATE video_locations SET identity_verified = 0
+       WHERE library_id IN (SELECT id FROM libraries WHERE source_kind = 'folder')`,
+    ).run();
+
+    expect(service.consolidationReport().googleOnly[0]).toMatchObject({
+      title: 'shared.mp4',
+      wouldNeedCopying: null,
+      hasUnverifiedCopies: true,
+    });
+  });
+
   it('reconciles a drive fixture, reads naming variants, and rescans idempotently', async () => {
     const root = fixture();
     const drive = path.join(root, 'drive');
