@@ -21,19 +21,20 @@ export async function applyTakeoutMetadata(
   const findLocation = db.prepare(
     `SELECT vl.id, vl.video_id AS videoId, v.captured_at_source AS capturedAtSource
      FROM video_locations vl JOIN videos v ON v.id = vl.video_id
-     WHERE vl.library_id = ? AND vl.path_key = ?`,
+     WHERE vl.library_id = ? AND vl.path_key = ? AND vl.identity_verified = 1`,
   );
   const updateTakenDate = db.prepare(
-    `UPDATE videos SET captured_at = ?, captured_at_source = 'metadata',
+    `UPDATE videos SET captured_at = ?, captured_at_source = 'metadata', captured_at_location_id = NULL,
        metadata_created_at = ?, updated_at = ? WHERE id = ?`,
   );
   const updateCreationDate = db.prepare(
-    `UPDATE videos SET captured_at = ?, captured_at_source = 'metadata', updated_at = ?
+    `UPDATE videos SET captured_at = ?, captured_at_source = 'metadata', captured_at_location_id = NULL, updated_at = ?
      WHERE id = ? AND (captured_at_source IS NULL OR
        (captured_at_source = 'file_time' AND NOT EXISTS (
          SELECT 1 FROM video_locations vl
          JOIN libraries l ON l.id = vl.library_id
-         WHERE vl.video_id = videos.id AND vl.presence = 'present' AND l.source_kind = 'folder'
+         WHERE vl.video_id = videos.id AND vl.presence = 'present' AND vl.identity_verified = 1
+           AND l.source_kind = 'folder'
        )))`,
   );
   const clearAlbums = db.prepare(`DELETE FROM takeout_location_albums WHERE location_id = ?`);
@@ -78,9 +79,10 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
   const rows = db
     .prepare(
       `SELECT v.id, COALESCE(v.title, MIN(vl.filename)) AS title,
-         MAX(CASE WHEN l.source_kind = 'folder' AND vl.presence = 'present' THEN 1 ELSE 0 END) AS onDrive,
-         MAX(CASE WHEN l.source_kind = 'takeout' AND vl.presence = 'present' THEN 1 ELSE 0 END) AS inTakeout,
-         json_group_array(DISTINCT CASE WHEN al.source_kind = 'takeout' AND avl.presence = 'present' THEN a.name END) AS albums
+         MAX(CASE WHEN l.source_kind = 'folder' AND vl.presence = 'present' AND vl.identity_verified = 1 THEN 1 ELSE 0 END) AS onDrive,
+         MAX(CASE WHEN l.source_kind = 'takeout' AND vl.presence = 'present' AND vl.identity_verified = 1 THEN 1 ELSE 0 END) AS inTakeout,
+         MAX(CASE WHEN vl.presence = 'present' AND vl.identity_verified = 0 THEN 1 ELSE 0 END) AS hasUnverified,
+         json_group_array(DISTINCT CASE WHEN al.source_kind = 'takeout' AND avl.presence = 'present' AND avl.identity_verified = 1 THEN a.name END) AS albums
        FROM videos v
        JOIN video_locations vl ON vl.video_id = v.id
        JOIN libraries l ON l.id = vl.library_id
@@ -89,7 +91,7 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
        LEFT JOIN takeout_location_albums a ON a.location_id = avl.id
        WHERE v.excluded = 0
        GROUP BY v.id
-       HAVING onDrive = 1 OR inTakeout = 1
+       HAVING onDrive = 1 OR inTakeout = 1 OR hasUnverified = 1
        ORDER BY title COLLATE NOCASE, v.id`,
     )
     .all() as {
@@ -97,11 +99,13 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
     title: string;
     onDrive: number;
     inTakeout: number;
+    hasUnverified: number;
     albums: string;
   }[];
   const both: ConsolidationItem[] = [];
   const driveOnly: ConsolidationItem[] = [];
   const googleOnly: ConsolidationItem[] = [];
+  const unverified: ConsolidationItem[] = [];
   for (const row of rows) {
     const parsed = JSON.parse(row.albums) as (string | null)[];
     const item: ConsolidationItem = {
@@ -110,15 +114,22 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
       albumNames: parsed.filter((name): name is string => typeof name === 'string').sort(),
       wouldNeedCopying: Boolean(row.inTakeout && !row.onDrive),
     };
-    if (row.onDrive && row.inTakeout) both.push(item);
+    if (!row.onDrive && !row.inTakeout && row.hasUnverified) unverified.push(item);
+    else if (row.onDrive && row.inTakeout) both.push(item);
     else if (row.onDrive) driveOnly.push(item);
     else googleOnly.push(item);
   }
   return {
-    counts: { both: both.length, driveOnly: driveOnly.length, googleOnly: googleOnly.length },
+    counts: {
+      both: both.length,
+      driveOnly: driveOnly.length,
+      googleOnly: googleOnly.length,
+      unverified: unverified.length,
+    },
     both,
     driveOnly,
     googleOnly,
+    unverified,
   };
 }
 
@@ -166,7 +177,7 @@ function takeoutDate(json: JsonObject): TakeoutDate {
 
 type NamedPart = { stem: string; ext: string; duplicate: number };
 
-type SidecarPart = NamedPart & { base: string; truncated: boolean; outerDuplicate: number };
+type SidecarPart = NamedPart & { outerDuplicate: number };
 
 function mediaPart(name: string): NamedPart | null {
   const parsed = path.parse(name);
@@ -187,8 +198,6 @@ function sidecarPart(name: string): SidecarPart | null {
     duplicate = outerDuplicate;
     base = base.slice(0, trailing.index);
   }
-  const rawBase = base;
-  const truncated = rawBase.length === 46;
   base = base.replace(/\.supplemental-[a-z-]*$/i, '');
   // Google truncates the whole sidecar name, sometimes in the middle of
   // "supplemental-metadata". Recover the media extension before that suffix.
@@ -209,7 +218,7 @@ function sidecarPart(name: string): SidecarPart | null {
   // present, an inner number is part of the user's original filename.
   if (!trailing && beforeExtension[2] != null) duplicate = Number(beforeExtension[2]);
   const stem = trailing && beforeExtension[2] != null ? parsed.name : beforeExtension[1]!;
-  return { stem, ext: parsed.ext, duplicate, base: rawBase, truncated, outerDuplicate };
+  return { stem, ext: parsed.ext, duplicate, outerDuplicate };
 }
 
 async function matchSidecars(files: string[]): Promise<Map<string, string>> {
@@ -230,12 +239,12 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
     }
     const sidecars: {
       file: string;
-      name: string;
       part: SidecarPart | null;
-      base: string;
       truncated: boolean;
       duplicate: number;
       title: string | null;
+      normalizedBase: string;
+      normalizedMediaBase: string;
     }[] = [];
     for (const name of entries.filter((entry) => /\.json$/i.test(entry))) {
       const full = path.join(dir, name);
@@ -244,42 +253,75 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
       const json = await readJson(full);
       const trailingDuplicate = /\((\d+)\)(?:\.json)$/i.exec(name);
       const base = name.replace(/\.json$/i, '').replace(/\((\d+)\)$/, '');
+      const normalizedBase = normalizedName(base);
+      const title = typeof json.title === 'string' ? json.title : null;
       sidecars.push({
         file: full,
-        name,
         part,
-        base,
-        truncated: base.length === 46,
+        truncated: normalizedBase.length === 46,
         duplicate: part?.duplicate ?? Number(trailingDuplicate?.[1] ?? 0),
-        title: typeof json.title === 'string' ? json.title : null,
+        title,
+        normalizedBase,
+        normalizedMediaBase: part ? normalizedName(`${part.stem}${part.ext}`) : '',
       });
     }
+    const candidateIndex = new Map<string, (typeof sidecars)[number][]>();
+    const indexCandidate = (key: string, sidecar: (typeof sidecars)[number]) => {
+      const group = candidateIndex.get(`${sidecar.duplicate}:${key}`) ?? [];
+      group.push(sidecar);
+      candidateIndex.set(`${sidecar.duplicate}:${key}`, group);
+    };
+    let lastYield = Date.now();
+    for (const sidecar of sidecars) {
+      lastYield = await yieldIfElapsed(lastYield);
+      indexCandidate(`raw:${sidecar.normalizedBase}`, sidecar);
+      if (sidecar.normalizedMediaBase)
+        indexCandidate(`media:${sidecar.normalizedMediaBase}`, sidecar);
+      if (sidecar.truncated) indexCandidate(`truncated:${sidecar.normalizedBase}`, sidecar);
+      if (sidecar.title) {
+        for (const expected of expectedTitleNames(
+          sidecar.title,
+          sidecar.part?.outerDuplicate ?? 0,
+        )) {
+          indexCandidate(`title:${normalizedName(expected)}`, sidecar);
+          const expectedPart = mediaPart(expected);
+          if (expectedPart)
+            indexCandidate(`short:${comparableName(expectedPart.stem).slice(0, 46)}`, sidecar);
+        }
+      }
+    }
     const proposals: { video: string; sidecar: string; score: number }[] = [];
-    for (const [videoIndex, video] of videos.entries()) {
-      if (videoIndex > 0 && videoIndex % 100 === 0)
-        await new Promise<void>((resolve) => setImmediate(resolve));
+    lastYield = Date.now();
+    for (const video of videos) {
+      lastYield = await yieldIfElapsed(lastYield);
       const videoName = path.basename(video);
       const part = mediaPart(videoName);
       if (!part) continue;
-      for (const sidecar of sidecars) {
-        if (part.duplicate !== sidecar.duplicate) continue;
-        const videoBase = `${part.stem}${part.ext}`.toLowerCase();
-        const videoNameLower = videoName.toLowerCase();
-        const sidecarBase = sidecar.part
-          ? `${sidecar.part.stem}${sidecar.part.ext}`.toLowerCase()
-          : '';
+      const videoBase = normalizedName(`${part.stem}${part.ext}`);
+      const videoNameLower = normalizedName(videoName);
+      const keys = [
+        `raw:${videoNameLower}`,
+        `media:${videoBase}`,
+        `title:${videoNameLower}`,
+        `short:${comparableName(part.stem).slice(0, 46)}`,
+        `truncated:${`${videoBase}.supplemental-metadata`.slice(0, 46)}`,
+      ];
+      const candidates = new Set(
+        keys.flatMap((key) => candidateIndex.get(`${part.duplicate}:${key}`) ?? []),
+      );
+      for (const sidecar of candidates) {
         const titleMatch = sidecar.title
           ? titleMatchScore(sidecar.title, videoName, sidecar.part?.outerDuplicate ?? 0)
           : 0;
         const titleCompatible = sidecar.title ? titleMatch > 0 : true;
         let score = 0;
         const exactRaw =
-          sidecar.base.toLowerCase() === videoNameLower &&
-          sidecar.part?.stem.toLowerCase() === part.stem.toLowerCase();
+          sidecar.normalizedBase === videoNameLower &&
+          normalizedName(sidecar.part?.stem ?? '') === normalizedName(part.stem);
         const truncatedPrefix =
           sidecar.truncated &&
           titleCompatible &&
-          `${videoBase}.supplemental-metadata`.startsWith(sidecar.base.toLowerCase());
+          `${videoBase}.supplemental-metadata`.startsWith(sidecar.normalizedBase);
         // Exact raw names must win before interpreting duplicate-looking text
         // inside the media filename. Truncated names may end mid-extension, so
         // their parsed extension is not meaningful.
@@ -289,82 +331,112 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
         else if (truncatedPrefix) score = 3;
         else if (sidecar.part && part.ext.toLowerCase() !== sidecar.part.ext.toLowerCase())
           continue;
-        else if (sidecarBase === videoBase) score = 4;
+        else if (sidecar.normalizedMediaBase === videoBase) score = 4;
         if (score) proposals.push({ video, sidecar: sidecar.file, score });
       }
     }
     proposals.sort((a, b) => b.score - a.score);
+    const proposalsByVideoScore = groupProposals(
+      proposals,
+      (item) => `${item.video}\0${item.score}`,
+    );
+    const proposalsBySidecarScore = groupProposals(
+      proposals,
+      (item) => `${item.sidecar}\0${item.score}`,
+    );
+    for (const tied of proposalsByVideoScore.values())
+      tied.sort((a, b) => a.sidecar.localeCompare(b.sidecar));
     const usedVideos = new Set<string>();
     const usedSidecars = new Set<string>();
     const ambiguousVideos = new Set<string>();
-    for (const proposal of proposals) {
-      if (
-        usedVideos.has(proposal.video) ||
-        ambiguousVideos.has(proposal.video) ||
-        usedSidecars.has(proposal.sidecar)
-      )
-        continue;
-      const tiedForVideo = proposals.some(
-        (other) =>
-          other !== proposal &&
-          other.video === proposal.video &&
-          other.score === proposal.score &&
-          !usedSidecars.has(other.sidecar),
-      );
-      const tiedForSidecar = proposals.some(
-        (other) =>
-          other !== proposal &&
-          other.sidecar === proposal.sidecar &&
-          other.score === proposal.score &&
-          !usedVideos.has(other.video),
-      );
-      // Stable filename ordering resolves equally good exports instead of
-      // dropping metadata entirely.
-      if (tiedForVideo) {
-        const preferred = proposals
-          .filter(
-            (other) =>
-              other.video === proposal.video &&
-              other.score === proposal.score &&
-              !usedSidecars.has(other.sidecar),
-          )
-          .sort((a, b) => a.sidecar.localeCompare(b.sidecar))[0];
-        if (preferred !== proposal) continue;
-      }
-      if (tiedForSidecar) {
-        const tied = proposals.filter(
-          (other) =>
-            other.sidecar === proposal.sidecar &&
-            other.score === proposal.score &&
-            !usedVideos.has(other.video),
+    lastYield = Date.now();
+    for (const score of [...new Set(proposals.map((proposal) => proposal.score))]) {
+      let assigned = true;
+      while (assigned) {
+        assigned = false;
+        const available = proposals.filter(
+          (proposal) =>
+            proposal.score === score &&
+            !usedVideos.has(proposal.video) &&
+            !usedSidecars.has(proposal.sidecar),
         );
-        const original = tied.find((candidate) =>
-          tied.some(
-            (other) =>
-              editedSiblingName(path.basename(other.video)) === path.basename(candidate.video),
-          ),
-        );
-        if (original) {
-          if (proposal !== original) continue;
-        } else {
-          ambiguousVideos.add(proposal.video);
-          continue;
+        const owners = groupProposals(available, (proposal) => proposal.sidecar);
+        for (const proposal of available) {
+          lastYield = await yieldIfElapsed(lastYield);
+          if (usedVideos.has(proposal.video) || usedSidecars.has(proposal.sidecar)) continue;
+          const sidecarOwners = owners.get(proposal.sidecar) ?? [];
+          if (new Set(sidecarOwners.map((candidate) => candidate.video)).size !== 1) continue;
+          const videoChoices = (
+            proposalsByVideoScore.get(`${proposal.video}\0${proposal.score}`) ?? []
+          ).filter((candidate) => {
+            if (usedSidecars.has(candidate.sidecar)) return false;
+            const candidateOwners = owners.get(candidate.sidecar) ?? [];
+            return new Set(candidateOwners.map((owner) => owner.video)).size === 1;
+          });
+          if (videoChoices[0] !== proposal) continue;
+          result.set(proposal.video, proposal.sidecar);
+          usedVideos.add(proposal.video);
+          usedSidecars.add(proposal.sidecar);
+          assigned = true;
         }
       }
-      result.set(proposal.video, proposal.sidecar);
-      usedVideos.add(proposal.video);
-      usedSidecars.add(proposal.sidecar);
+      for (const proposal of proposals.filter((candidate) => candidate.score === score)) {
+        lastYield = await yieldIfElapsed(lastYield);
+        if (
+          usedVideos.has(proposal.video) ||
+          ambiguousVideos.has(proposal.video) ||
+          usedSidecars.has(proposal.sidecar)
+        )
+          continue;
+        const videoTies = proposalsByVideoScore.get(`${proposal.video}\0${proposal.score}`) ?? [];
+        // Stable filename ordering resolves equally good exports instead of
+        // dropping metadata entirely.
+        if (videoTies.length > 1) {
+          const preferred = videoTies.find((item) => !usedSidecars.has(item.sidecar));
+          if (preferred !== proposal) continue;
+        }
+        // Resolve sidecar ties only when an assignment reaches them. Higher-score
+        // proposals may already have consumed one of the videos in this group.
+        const sidecarTies = (
+          proposalsBySidecarScore.get(`${proposal.sidecar}\0${proposal.score}`) ?? []
+        ).filter((candidate) => !usedVideos.has(candidate.video));
+        if (sidecarTies.length > 1) {
+          const original = sidecarTies.find((candidate) => {
+            const candidateName = normalizedName(path.basename(candidate.video));
+            return sidecarTies.every(
+              (other) =>
+                other === candidate ||
+                normalizedName(editedSiblingName(path.basename(other.video)) ?? '') ===
+                  candidateName,
+            );
+          });
+          if (!original) {
+            ambiguousVideos.add(proposal.video);
+            continue;
+          }
+          if (proposal.video !== original.video) continue;
+        }
+        result.set(proposal.video, proposal.sidecar);
+        usedVideos.add(proposal.video);
+        usedSidecars.add(proposal.sidecar);
+      }
     }
-    const byName = new Map(videos.map((video) => [path.basename(video).toLowerCase(), video]));
+    const byName = new Map(videos.map((video) => [normalizedName(path.basename(video)), video]));
     for (const video of videos) {
       const siblingName = editedSiblingName(path.basename(video));
       if (!siblingName || result.has(video)) continue;
-      const sibling = byName.get(siblingName.toLowerCase());
+      const sibling = byName.get(normalizedName(siblingName));
       const siblingSidecar = sibling ? result.get(sibling) : null;
       if (siblingSidecar) result.set(video, siblingSidecar);
     }
   }
   return result;
+}
+
+async function yieldIfElapsed(lastYield: number): Promise<number> {
+  if (Date.now() - lastYield < 10) return lastYield;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  return Date.now();
 }
 
 function editedSiblingName(name: string): string | null {
@@ -390,21 +462,39 @@ function comparableName(value: string): string {
     .replace(/[&'":?*<>|%\\/]/g, '_');
 }
 
+function normalizedName(value: string): string {
+  return value.normalize('NFC').toLowerCase();
+}
+
+function expectedTitleNames(title: string, outerDuplicate: number): string[] {
+  return outerDuplicate
+    ? [
+        `${path.parse(title).name}(${outerDuplicate})${path.extname(title)}`,
+        `${path.parse(title).name} (${outerDuplicate})${path.extname(title)}`,
+      ]
+    : [title];
+}
+
+function groupProposals<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const value = key(item);
+    const group = groups.get(value) ?? [];
+    group.push(item);
+    groups.set(value, group);
+  }
+  return groups;
+}
+
 /** 2 is an exact title, 1 is Takeout-normalised or shortened, 0 is incompatible. */
 function titleMatchScore(title: string, videoName: string, outerDuplicate: number): number {
   const titlePart = mediaPart(title);
   const videoPart = mediaPart(videoName);
   if (!titlePart || !videoPart || titlePart.ext.toLowerCase() !== videoPart.ext.toLowerCase())
     return 0;
-  const expectedNames = outerDuplicate
-    ? [
-        `${path.parse(title).name}(${outerDuplicate})${path.extname(title)}`,
-        `${path.parse(title).name} (${outerDuplicate})${path.extname(title)}`,
-      ]
-    : [title];
-  const foldedVideo = videoName.normalize('NFC').toLowerCase();
-  if (expectedNames.some((expected) => expected.normalize('NFC').toLowerCase() === foldedVideo))
-    return 2;
+  const expectedNames = expectedTitleNames(title, outerDuplicate);
+  const foldedVideo = normalizedName(videoName);
+  if (expectedNames.some((expected) => normalizedName(expected) === foldedVideo)) return 2;
   const expectedPart = mediaPart(expectedNames[0]!);
   if (!expectedPart) return 0;
   const expectedStem = comparableName(expectedPart.stem);

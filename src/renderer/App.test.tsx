@@ -200,10 +200,11 @@ function api(overrides: Partial<NonNullable<typeof window.danceLibrary>> = {}) {
     }),
     importTakeout: async () => null,
     getConsolidationReport: async () => ({
-      counts: { both: 0, driveOnly: 0, googleOnly: 0 },
+      counts: { both: 0, driveOnly: 0, googleOnly: 0, unverified: 0 },
       both: [],
       driveOnly: [],
       googleOnly: [],
+      unverified: [],
     }),
     onScanProgress: () => () => {},
     getPlaybackSource: async () => ({

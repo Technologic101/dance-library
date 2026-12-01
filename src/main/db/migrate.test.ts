@@ -104,7 +104,7 @@ describe('applyMigrations', () => {
 
 describe('migrate', () => {
   it('ships a contiguous list and applies it', () => {
-    expect(migrations.map((migration) => migration.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(migrations.map((migration) => migration.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     expect(migrations[0]?.name).toBe('001_init');
     expect(migrations[1]?.name).toBe('002_catalog');
     expect(migrations[2]?.name).toBe('003_content_identity');
@@ -114,6 +114,7 @@ describe('migrate', () => {
     expect(migrations[6]?.name).toBe('007_catalog_editing_fixes');
     expect(migrations[7]?.name).toBe('008_practice_player');
     expect(migrations[8]?.name).toBe('009_takeout');
+    expect(migrations[9]?.name).toBe('010_location_verification');
     const db = openMemory();
     expect(migrate(db)).toEqual([
       '001_init',
@@ -125,7 +126,71 @@ describe('migrate', () => {
       '007_catalog_editing_fixes',
       '008_practice_player',
       '009_takeout',
+      '010_location_verification',
     ]);
     expect(migrate(db)).toEqual([]);
+  });
+
+  it('upgrades a populated v9 catalog with verified locations and an inferred date supplier', () => {
+    const db = openMemory();
+    applyMigrations(db, migrations.slice(0, 9));
+    db.prepare(
+      `INSERT INTO libraries (id, path, label, source_kind, created_at, updated_at)
+       VALUES ('takeout', '/takeout', 'takeout', 'takeout', 't', 't'),
+              ('folder', '/videos', 'videos', 'folder', 't', 't')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO videos
+       (id, content_hash, captured_at, captured_at_source, created_at, updated_at)
+       VALUES ('video', 'abc', '2020-01-02T00:00:00.000Z', 'file_time', 't', 't')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO video_locations
+       (id, video_id, library_id, path, path_key, filename, file_modified_at, created_at, updated_at)
+       VALUES ('takeout-location', 'video', 'takeout', '/takeout/clip.mp4', '/takeout/clip.mp4', 'clip.mp4',
+               '2020-01-02T00:00:00.000Z', 'a', 'a'),
+              ('folder-location', 'video', 'folder', '/videos/clip.mp4', '/videos/clip.mp4', 'clip.mp4',
+               '2020-01-02T00:00:00.000Z', 'z', 'z')`,
+    ).run();
+
+    expect(migrate(db)).toEqual(['010_location_verification']);
+    expect(
+      db
+        .prepare(
+          `SELECT vl.identity_verified AS verified, v.captured_at_location_id AS supplier
+           FROM video_locations vl JOIN videos v ON v.id = vl.video_id`,
+        )
+        .all(),
+    ).toEqual([
+      { verified: 1, supplier: 'folder-location' },
+      { verified: 1, supplier: 'folder-location' },
+    ]);
+  });
+
+  it('marks a v9 location whose video was never hashed as unverified', () => {
+    const db = openMemory();
+    applyMigrations(db, migrations.slice(0, 9));
+    db.prepare(
+      `INSERT INTO libraries (id, path, label, source_kind, created_at, updated_at)
+       VALUES ('folder', '/videos', 'videos', 'folder', 't', 't')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO videos (id, content_hash, created_at, updated_at)
+       VALUES ('unhashed', NULL, 't', 't'), ('hashed', 'abc', 't', 't')`,
+    ).run();
+    db.prepare(
+      `INSERT INTO video_locations
+       (id, video_id, library_id, path, path_key, filename, created_at, updated_at)
+       VALUES ('unhashed-location', 'unhashed', 'folder', '/videos/a.mp4', '/videos/a.mp4', 'a.mp4', 't', 't'),
+              ('hashed-location', 'hashed', 'folder', '/videos/b.mp4', '/videos/b.mp4', 'b.mp4', 't', 't')`,
+    ).run();
+
+    expect(migrate(db)).toEqual(['010_location_verification']);
+    expect(
+      db.prepare(`SELECT id, identity_verified AS verified FROM video_locations ORDER BY id`).all(),
+    ).toEqual([
+      { id: 'hashed-location', verified: 1 },
+      { id: 'unhashed-location', verified: 0 },
+    ]);
   });
 });

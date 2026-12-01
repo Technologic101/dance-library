@@ -310,7 +310,7 @@ export async function scanLibrary(
   return summary;
 }
 
-type IndexOutcome = 'added' | 'updated' | 'unchanged' | 'linked';
+type IndexOutcome = 'added' | 'updated' | 'unchanged' | 'linked' | 'errors';
 
 async function indexFile(
   repo: CatalogRepository,
@@ -359,6 +359,7 @@ async function indexFile(
           filename,
           deps,
           location.volumeId,
+          0,
         ),
       );
       input.seen.add(location.id);
@@ -414,8 +415,26 @@ async function indexFile(
     // must be hashed again on the next scan, even if another linked location
     // clears this transient error in the meantime.
     repo.noteError(boundVideo.id, hashError, deps.now());
+    const fingerprintMatches =
+      location.sizeBytes === stat.size && location.mtimeNs === stat.mtimeNs;
+    if (fingerprintMatches) {
+      repo.updateLocation(
+        locationWrite(
+          location.id,
+          location.videoId,
+          input,
+          stat,
+          filename,
+          deps,
+          location.volumeId,
+          location.identityVerified,
+        ),
+      );
+    } else {
+      repo.markLocationUnverified(location.id, deps.now());
+    }
     input.seen.add(location.id);
-    return changedLocation(location, input.filePath, input.libraryId) ? 'updated' : 'unchanged';
+    return 'errors';
   }
   const hashChanged = Boolean(
     contentHash && boundVideo?.contentHash && boundVideo.contentHash !== contentHash,
@@ -459,30 +478,52 @@ async function indexFile(
     fileModifiedAt: stat.mtime,
   });
   let metadataCreatedAt = probed.metadataCreatedAt;
-  if (target) {
+  let retainedCaptureSupplier = false;
+  const replacingUnverifiedHashlessContent = Boolean(
+    hashMissing &&
+    location &&
+    !location.identityVerified &&
+    (location.sizeBytes !== stat.size || location.mtimeNs !== stat.mtimeNs),
+  );
+  if (target && !(replacingUnverifiedHashlessContent && target.id === boundVideo?.id)) {
     const targetLocations = repo.locationsForVideo(target.id);
+    const supplierLocation = target.capturedAtLocationId
+      ? (targetLocations.find((item) => item.id === target.capturedAtLocationId) ?? null)
+      : null;
     const oldFileTimeLocation =
-      target.capturedAtSource === 'file_time'
+      target.capturedAtSource === 'file_time' && target.capturedAtLocationId == null
         ? targetLocations.find(
             (item) =>
               item.fileCreatedAt === target.capturedAt || item.fileModifiedAt === target.capturedAt,
           )
         : null;
-    const oldSourceKind = oldFileTimeLocation
-      ? oldFileTimeLocation.sourceKind
-      : targetLocations.some((item) => item.sourceKind === 'folder')
-        ? 'folder'
-        : 'takeout';
+    const oldSourceKind = supplierLocation
+      ? supplierLocation.sourceKind
+      : oldFileTimeLocation
+        ? oldFileTimeLocation.sourceKind
+        : targetLocations.some((item) => item.sourceKind === 'folder')
+          ? 'folder'
+          : 'takeout';
     const newRank = captureSourceRank(captured.source, input.sourceKind, probed.metadataCreatedAt);
     const oldRank = captureSourceRank(
       target.capturedAtSource,
       oldSourceKind,
       target.metadataCreatedAt,
     );
-    const reindexingSupplier = location != null && location.id === oldFileTimeLocation?.id;
-    if (newRank < oldRank || (newRank === oldRank && !reindexingSupplier)) {
+    const supplierPresent = supplierLocation
+      ? supplierLocation.presence === 'present'
+      : oldFileTimeLocation?.presence === 'present';
+    const reindexingSupplier =
+      location != null &&
+      (location.id === target.capturedAtLocationId || location.id === oldFileTimeLocation?.id);
+    if (
+      newRank < oldRank ||
+      (newRank === oldRank &&
+        (target.capturedAtSource !== 'file_time' || (supplierPresent && !reindexingSupplier)))
+    ) {
       captured = { capturedAt: target.capturedAt, source: target.capturedAtSource };
       metadataCreatedAt = target.metadataCreatedAt;
+      retainedCaptureSupplier = true;
     }
   }
   const now = deps.now();
@@ -511,6 +552,11 @@ async function indexFile(
     } else if (mergeIds.length > 0 && repo.getVideo(videoId)) {
       repo.mergeVideos(videoId, mergeIds, now);
     }
+    const moved = !location
+      ? claimGoneLocation(repo, deps, videoId, input.seen, input.libraryId)
+      : null;
+    const kept = location ?? moved;
+    const locationId = kept?.id ?? randomUUID();
     const videoWrite = {
       id: videoId,
       // A transient hash failure proves nothing about identity. Retain the
@@ -528,6 +574,12 @@ async function indexFile(
       container: extensionOf(filename),
       capturedAt: captured.capturedAt,
       capturedAtSource: captured.source,
+      capturedAtLocationId:
+        captured.source === 'file_time'
+          ? retainedCaptureSupplier
+            ? (target?.capturedAtLocationId ?? null)
+            : locationId
+          : null,
       metadataCreatedAt,
       metadataError: hashError ?? plan.fullHashError ?? probed.error,
       thumbnailFile,
@@ -537,17 +589,22 @@ async function indexFile(
     if (existed) repo.updateVideoTechnical(videoWrite);
     else repo.insertVideo(videoWrite);
 
-    const moved = !location
-      ? claimGoneLocation(repo, deps, videoId, input.seen, input.libraryId)
-      : null;
-    const kept = location ?? moved;
-    const locationId = kept?.id ?? randomUUID();
-    const write = locationWrite(locationId, videoId, input, stat, filename, deps, kept?.volumeId);
+    const write = locationWrite(
+      locationId,
+      videoId,
+      input,
+      stat,
+      filename,
+      deps,
+      kept?.volumeId,
+      hashError ? 0 : 1,
+    );
     if (location || moved) repo.updateLocation(write);
     else repo.insertLocation(write);
     input.seen.add(locationId);
 
-    if (!existed && !location && !moved) outcome = 'added';
+    if (hashError) outcome = 'errors';
+    else if (!existed && !location && !moved) outcome = 'added';
     else if (!location && !moved) outcome = 'linked';
     else if (location && location.videoId !== videoId) outcome = 'linked';
     else if (hashChanged && !plan.keepId) outcome = 'added';
@@ -844,6 +901,7 @@ function locationWrite(
   filename: string,
   deps: ScanDeps,
   keptVolumeId?: string | null,
+  identityVerified = 1,
 ) {
   return {
     id,
@@ -858,6 +916,7 @@ function locationWrite(
     fileCreatedAt: isoOrNull(stat.birthtime),
     fileModifiedAt: isoOrNull(stat.mtime),
     sourceKind: input.sourceKind,
+    identityVerified,
     generation: input.generation,
     now: deps.now(),
   };
@@ -889,6 +948,7 @@ function canSkipProbe(
   deps: ScanDeps,
 ): boolean {
   if (location.presence !== 'present') return false;
+  if (!location.identityVerified) return false;
   if (location.sizeBytes !== stat.size || location.mtimeNs !== stat.mtimeNs) return false;
   if (!video.contentHash || video.metadataError) return false;
   if (!video.fullHash && !deps.hashCoversFile(location.sizeBytes ?? stat.size)) return false;
@@ -942,7 +1002,10 @@ function running(
 }
 
 function finishedMessage(label: string, summary: ScanSummary): string {
-  return `${label}: ${summary.added} new, ${summary.linked} copies, ${summary.updated} updated, ${summary.unchanged} unchanged, ${summary.missing} missing.`;
+  const errors = summary.errors
+    ? `, ${summary.errors} ${summary.errors === 1 ? 'error' : 'errors'}`
+    : '';
+  return `${label}: ${summary.added} new, ${summary.linked} copies, ${summary.updated} updated, ${summary.unchanged} unchanged, ${summary.missing} missing${errors}.`;
 }
 
 function emit(
