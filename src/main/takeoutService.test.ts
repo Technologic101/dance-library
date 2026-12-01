@@ -147,6 +147,32 @@ describe('Google Photos Takeout import and consolidation', () => {
     });
   });
 
+  it('keeps a Google-only copy need known when only a Takeout sibling is unverified', async () => {
+    const root = fixture();
+    const takeout = path.join(root, 'takeout');
+    write(path.join(takeout, 'known.mp4'), 'known');
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const service = createLibraryService(db, path.join(root, 'thumbs'), deps());
+    await service.importTakeout(takeout);
+    db.prepare(
+      `INSERT INTO video_locations (
+         id, video_id, library_id, path, path_key, filename, presence, identity_verified,
+         source_kind, created_at, updated_at
+       )
+       SELECT 'unverified-takeout-copy', video_id, library_id, path || '.duplicate',
+         path_key || '.duplicate', filename, 'present', 0, 'takeout', created_at, updated_at
+       FROM video_locations WHERE filename = 'known.mp4'`,
+    ).run();
+
+    expect(service.consolidationReport().googleOnly[0]).toMatchObject({
+      title: 'known.mp4',
+      wouldNeedCopying: true,
+      hasUnverifiedCopies: true,
+      unverifiedSources: ['takeout'],
+    });
+  });
+
   it('reconciles a drive fixture, reads naming variants, and rescans idempotently', async () => {
     const root = fixture();
     const drive = path.join(root, 'drive');

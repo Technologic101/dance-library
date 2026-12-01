@@ -122,6 +122,10 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
             ? null
             : Boolean(row.inTakeout && !row.onDrive),
       hasUnverifiedCopies: hasUnverified,
+      unverifiedSources: [
+        ...(row.hasUnverifiedDrive ? (['drive'] as const) : []),
+        ...(row.hasUnverifiedTakeout ? (['takeout'] as const) : []),
+      ],
     };
     if (!row.onDrive && !row.inTakeout && hasUnverified) unverified.push(item);
     else if (row.onDrive && row.inTakeout) both.push(item);

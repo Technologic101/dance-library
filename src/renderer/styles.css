@@ -543,6 +543,16 @@ h2 {
   margin: 0.25rem 0 0;
   color: #d9cfc6;
 }
+
+.import-summary {
+  border-left: 0.25rem solid var(--accent, #3567a8);
+  padding: 0.55rem 0.75rem;
+}
+
+.import-summary-incomplete {
+  border-left-color: #a65a00;
+  background: #fff4df;
+}
 .report-buckets {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -71,6 +71,9 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     TakeoutImportResult,
     'scan' | 'sidecarsRead' | 'albumReferences'
   > | null>(null);
+  const [reportPossiblyOutdated, setReportPossiblyOutdated] = useState(false);
+  const [importedReportReady, setImportedReportReady] = useState(false);
+  const [reportFocusVersion, setReportFocusVersion] = useState(0);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -100,6 +103,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   const importTakeoutButtonRef = useRef<HTMLButtonElement>(null);
   const openReportButtonRef = useRef<HTMLButtonElement>(null);
   const reportOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const catalogHeadingRef = useRef<HTMLHeadingElement>(null);
   const focusEditNoticeRef = useRef(false);
   const scanBusyRef = useRef(false);
   const undoBusyRef = useRef(false);
@@ -169,7 +173,6 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     function key(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
       if (playing) return;
-      if (mainView === 'report') return;
       if (
         (event.ctrlKey || event.metaKey) &&
         event.key.toLowerCase() === 'z' &&
@@ -188,6 +191,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         void undoEdit();
         return;
       }
+      if (mainView === 'report') return;
       if (editingIdsRef.current || (target instanceof Element && target.closest('.detail-panel')))
         return;
       if (
@@ -368,15 +372,28 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     if (pageResult.items.length === 0 && nextPage != null) setPage(nextPage);
   }
 
-  async function runTask(task: () => Promise<void>): Promise<void> {
+  async function refreshReport(): Promise<void> {
+    setReport(await api.getConsolidationReport());
+    setReportPossiblyOutdated(false);
+  }
+
+  async function runTask(
+    task: () => Promise<void>,
+    options: { importTask?: boolean } = {},
+  ): Promise<void> {
     setBusy(true);
     setLoadError(null);
     try {
       await task();
+      if (!options.importTask) setImportSummary(null);
       await reload();
-      if (mainView === 'report') setReport(await api.getConsolidationReport());
+      if (mainView === 'report') await refreshReport();
     } catch (caught) {
-      setLoadError(messageOf(caught));
+      if (options.importTask) setImportSummary(null);
+      if (mainView === 'report' && report) setReportPossiblyOutdated(true);
+      setLoadError(
+        `${messageOf(caught)}${mainView === 'report' && report ? ' The report may be out of date.' : ''}`,
+      );
     } finally {
       setBusy(false);
     }
@@ -406,18 +423,42 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
 
   async function onImportTakeout(): Promise<void> {
     setNotice(null);
-    await runTask(async () => {
-      const result = await api.importTakeout();
-      if (!result) return;
-      setReport(result.report);
-      setImportSummary({
-        scan: result.scan,
-        sidecarsRead: result.sidecarsRead,
-        albumReferences: result.albumReferences,
-      });
-      setSelected(new Set());
-      setMainView('report');
-    });
+    await runTask(
+      async () => {
+        const result = await api.importTakeout();
+        if (!result) return;
+        setReport(result.report);
+        setImportSummary({
+          scan: result.scan,
+          sidecarsRead: result.sidecarsRead,
+          albumReferences: result.albumReferences,
+        });
+        setSelected(new Set());
+        selectionAnchor.current = -1;
+        selectionExtent.current = -1;
+        setReportPossiblyOutdated(false);
+        if (editingIdsRef.current) {
+          setImportedReportReady(true);
+          setNotice('Takeout import complete.');
+        } else {
+          setImportedReportReady(false);
+          setMainView('report');
+          setReportFocusVersion((value) => value + 1);
+        }
+      },
+      { importTask: true },
+    );
+  }
+
+  function showImportedReport(): void {
+    if (editingIdsRef.current) return;
+    setImportedReportReady(false);
+    setNotice(null);
+    setSelected(new Set());
+    selectionAnchor.current = -1;
+    selectionExtent.current = -1;
+    setMainView('report');
+    setReportFocusVersion((value) => value + 1);
   }
 
   async function onOpenReport(): Promise<void> {
@@ -428,9 +469,15 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
       setReport(await api.getConsolidationReport());
       setImportSummary(null);
       setSelected(new Set());
+      selectionAnchor.current = -1;
+      selectionExtent.current = -1;
+      setReportPossiblyOutdated(false);
       setMainView('report');
     } catch (caught) {
-      setLoadError(messageOf(caught));
+      if (mainView === 'report' && report) setReportPossiblyOutdated(true);
+      setLoadError(
+        `${messageOf(caught)}${mainView === 'report' && report ? ' The report may be out of date.' : ''}`,
+      );
     } finally {
       setBusy(false);
     }
@@ -517,6 +564,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         return;
       }
       await reload(currentEditingIds ?? [...currentSelected]);
+      if (mainView === 'report') await refreshReport();
       if (currentEditingIds) setEditorVersion((value) => value + 1);
       const suffix = `${result.skipped ? ` · ${result.skipped} unavailable` : ''}${result.conflicts ? ` · ${result.conflicts} ${result.conflicts === 1 ? 'conflict' : 'conflicts'}` : ''}`;
       focusEditNoticeRef.current = true;
@@ -530,7 +578,10 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         undoDescription: result.undoDescription,
       });
     } catch (caught) {
-      setLoadError(messageOf(caught));
+      if (mainView === 'report' && report) setReportPossiblyOutdated(true);
+      setLoadError(
+        `${messageOf(caught)}${mainView === 'report' && report ? ' The report may be out of date.' : ''}`,
+      );
     } finally {
       undoBusyRef.current = false;
       setUndoBusy(false);
@@ -625,7 +676,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
           </section>
           <Playlists
             api={api}
-            selectedIds={[...selected]}
+            selectedIds={mainView === 'report' ? [] : [...selected]}
             refreshToken={playlistRefresh}
             onPlay={(entry, entries) => {
               setPlayingPlaylist({ entries, index: entries.indexOf(entry) });
@@ -633,7 +684,11 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
             }}
           />
         </aside>
-        <main className="catalog" aria-label={mainView === 'report' ? undefined : 'Videos'}>
+        <main
+          className="catalog"
+          aria-label={mainView === 'report' ? undefined : 'Videos'}
+          aria-labelledby={mainView === 'report' ? 'report-heading' : undefined}
+        >
           {progress ? (
             <div className="scan">
               {progress.state === 'running' ? (
@@ -646,7 +701,19 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
               <p role="status">{progress.message}</p>
             </div>
           ) : null}
-          {notice ? <p role="status">{notice}</p> : null}
+          {notice ? (
+            <p role="status">
+              {notice}
+              {importedReportReady ? (
+                <>
+                  {' '}
+                  <button type="button" onClick={showImportedReport} disabled={Boolean(editingIds)}>
+                    Open report
+                  </button>
+                </>
+              ) : null}
+            </p>
+          ) : null}
           {editNotice ? (
             <div
               ref={editNoticeRef}
@@ -675,15 +742,24 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
             <ConsolidationReportView
               report={report}
               importSummary={importSummary}
+              possiblyOutdated={reportPossiblyOutdated}
+              focusVersion={reportFocusVersion}
+              dialogOpen={Boolean(editingIds)}
               onClose={() => {
                 setMainView('catalog');
-                queueMicrotask(() => reportOpenerRef.current?.focus());
+                queueMicrotask(() => {
+                  const opener = reportOpenerRef.current;
+                  if (opener && !opener.disabled) opener.focus();
+                  else catalogHeadingRef.current?.focus();
+                });
               }}
             />
           ) : (
             <div>
               <div className="catalog-head">
-                <h2>{heading(matchTotal, counts, catalogView, filtersAreActive(filters))}</h2>
+                <h2 ref={catalogHeadingRef} tabIndex={-1}>
+                  {heading(matchTotal, counts, catalogView, filtersAreActive(filters))}
+                </h2>
                 <div className="view-toggle" role="group" aria-label="Catalog">
                   <button
                     type="button"
@@ -926,19 +1002,27 @@ const reportBuckets: {
 function ConsolidationReportView({
   report,
   importSummary,
+  possiblyOutdated,
+  focusVersion,
+  dialogOpen,
   onClose,
 }: {
   report: ConsolidationReport;
   importSummary: Pick<TakeoutImportResult, 'scan' | 'sidecarsRead' | 'albumReferences'> | null;
+  possiblyOutdated: boolean;
+  focusVersion: number;
+  dialogOpen: boolean;
   onClose: () => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
-  useEffect(() => headingRef.current?.focus(), []);
+  useEffect(() => {
+    if (!dialogOpen) headingRef.current?.focus();
+  }, [dialogOpen, focusVersion]);
   const incomplete = Boolean(
     importSummary && (importSummary.scan.errors || importSummary.scan.offline),
   );
   return (
-    <div className="consolidation-report" aria-labelledby="report-heading">
+    <div className="consolidation-report">
       <div className="catalog-head">
         <div>
           <h2 ref={headingRef} tabIndex={-1} id="report-heading">
@@ -950,11 +1034,18 @@ function ConsolidationReportView({
           Back to videos
         </button>
       </div>
+      {possiblyOutdated ? <p className="report-stale">Report data may be out of date.</p> : null}
       {importSummary ? (
-        <p className="import-summary" role={incomplete ? 'alert' : 'status'}>
+        <p
+          className={`import-summary${incomplete ? ' import-summary-incomplete' : ''}`}
+          role={incomplete ? 'alert' : 'status'}
+        >
           Import summary: {importSummary.scan.discovered} files found · {importSummary.sidecarsRead}{' '}
-          sidecars read · {importSummary.albumReferences} albums · {importSummary.scan.errors}{' '}
-          errors · {importSummary.scan.offline} offline
+          sidecars read · {importSummary.albumReferences} album references ·{' '}
+          {importSummary.scan.errors} errors · {importSummary.scan.offline} offline
+          {importSummary.scan.offline
+            ? ' · Offline Takeout folders use earlier catalog data in this report.'
+            : ''}
         </p>
       ) : null}
       <div className="report-buckets">
@@ -995,10 +1086,16 @@ function ReportItem({ item, unverified }: { item: ConsolidationItem; unverified:
       <strong>{item.title}</strong>
       {item.albumNames.length ? <p>Albums: {item.albumNames.join(' · ')}</p> : null}
       {copyNeedUnknown ? (
-        <p className="unknown-copy">Copy need unknown — identity is unverified.</p>
+        <p className="unknown-copy">
+          {item.unverifiedSources.includes('drive') && !unverified
+            ? 'Copy need unknown — a drive copy is unverified.'
+            : 'Copy need unknown — identity is unverified.'}
+        </p>
       ) : null}
       {!unverified && item.hasUnverifiedCopies ? (
-        <p className="unverified-hint">Also has an unverified drive or Takeout copy.</p>
+        <p className="unverified-hint">
+          Also has an unverified {item.unverifiedSources.join(' and ')} copy.
+        </p>
       ) : null}
     </li>
   );
