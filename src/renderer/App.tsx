@@ -102,6 +102,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   const editNoticeRef = useRef<HTMLDivElement>(null);
   const importTakeoutButtonRef = useRef<HTMLButtonElement>(null);
   const openReportButtonRef = useRef<HTMLButtonElement>(null);
+  const importedReportButtonRef = useRef<HTMLButtonElement>(null);
   const reportOpenerRef = useRef<HTMLButtonElement | null>(null);
   const catalogHeadingRef = useRef<HTMLHeadingElement>(null);
   const focusEditNoticeRef = useRef(false);
@@ -111,12 +112,20 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   const selectedRef = useRef(selected);
   const editingIdsRef = useRef(editingIds);
   const editorDirtyRef = useRef(editorDirty);
+  const undoNoticeRef = useRef(editNotice);
+  const mainViewRef = useRef(mainView);
+  const reportRef = useRef(report);
+  const importedReportReadyRef = useRef(importedReportReady);
   scanBusyRef.current = busy;
   undoBusyRef.current = undoBusy;
   videosRef.current = videos;
   selectedRef.current = selected;
   editingIdsRef.current = editingIds;
   editorDirtyRef.current = editorDirty;
+  undoNoticeRef.current = editNotice;
+  mainViewRef.current = mainView;
+  reportRef.current = report;
+  importedReportReadyRef.current = importedReportReady;
   const notified = useRef(false);
   const listSeq = useRef(0);
   const metaSeq = useRef(0);
@@ -180,6 +189,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         !event.altKey &&
         !event.repeat
       ) {
+        if (undoNoticeRef.current && !undoNoticeRef.current.canUndo) return;
         if (
           editorDirtyRef.current ||
           (target instanceof Element &&
@@ -377,55 +387,71 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     setReportPossiblyOutdated(false);
   }
 
+  function clearNotice(): void {
+    setNotice(null);
+    setImportedReportReady(false);
+  }
+
+  function markVisibleReportOutdated(): void {
+    if (mainViewRef.current === 'report' && reportRef.current) setReportPossiblyOutdated(true);
+  }
+
   async function runTask(
     task: () => Promise<void>,
-    options: { importTask?: boolean } = {},
+    options: { importTask?: boolean; preserveImportSummary?: boolean } = {},
   ): Promise<void> {
     setBusy(true);
     setLoadError(null);
     try {
       await task();
-      if (!options.importTask) setImportSummary(null);
+      if (!options.importTask && !options.preserveImportSummary) setImportSummary(null);
       await reload();
-      if (mainView === 'report') await refreshReport();
+      if (!options.importTask && mainViewRef.current === 'report') await refreshReport();
     } catch (caught) {
-      if (options.importTask) setImportSummary(null);
-      if (mainView === 'report' && report) setReportPossiblyOutdated(true);
-      setLoadError(
-        `${messageOf(caught)}${mainView === 'report' && report ? ' The report may be out of date.' : ''}`,
-      );
+      markVisibleReportOutdated();
+      setLoadError(messageOf(caught));
     } finally {
       setBusy(false);
     }
   }
 
   async function onAdd(): Promise<void> {
-    setNotice(null);
-    await runTask(async () => {
-      const result = await api.addLibraries();
-      setNotice(skippedMessage(result));
-    });
+    clearNotice();
+    await runTask(
+      async () => {
+        const result = await api.addLibraries();
+        if (result.added.length || result.scan) setImportSummary(null);
+        setNotice(skippedMessage(result));
+      },
+      { preserveImportSummary: true },
+    );
   }
 
   async function onScan(libraryId: string): Promise<void> {
-    setNotice(null);
+    clearNotice();
     await runTask(async () => {
       await api.scanLibrary(libraryId);
     });
   }
 
   async function onScanAll(): Promise<void> {
-    setNotice(null);
+    clearNotice();
     await runTask(async () => {
       await api.scanAll();
     });
   }
 
   async function onImportTakeout(): Promise<void> {
-    setNotice(null);
+    clearNotice();
     await runTask(
       async () => {
-        const result = await api.importTakeout();
+        let result: TakeoutImportResult | null;
+        try {
+          result = await api.importTakeout();
+        } catch (caught) {
+          setImportSummary(null);
+          throw caught;
+        }
         if (!result) return;
         setReport(result.report);
         setImportSummary({
@@ -450,21 +476,31 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     );
   }
 
-  function showImportedReport(): void {
+  async function showImportedReport(): Promise<void> {
     if (editingIdsRef.current) return;
     setImportedReportReady(false);
     setNotice(null);
+    setBusy(true);
+    setLoadError(null);
     setSelected(new Set());
     selectionAnchor.current = -1;
     selectionExtent.current = -1;
     setMainView('report');
     setReportFocusVersion((value) => value + 1);
+    try {
+      await refreshReport();
+    } catch (caught) {
+      setReportPossiblyOutdated(true);
+      setLoadError(messageOf(caught));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function onOpenReport(): Promise<void> {
     setBusy(true);
     setLoadError(null);
-    setNotice(null);
+    clearNotice();
     try {
       setReport(await api.getConsolidationReport());
       setImportSummary(null);
@@ -473,22 +509,25 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
       selectionExtent.current = -1;
       setReportPossiblyOutdated(false);
       setMainView('report');
+      setReportFocusVersion((value) => value + 1);
     } catch (caught) {
-      if (mainView === 'report' && report) setReportPossiblyOutdated(true);
-      setLoadError(
-        `${messageOf(caught)}${mainView === 'report' && report ? ' The report may be out of date.' : ''}`,
-      );
+      markVisibleReportOutdated();
+      setLoadError(messageOf(caught));
     } finally {
       setBusy(false);
     }
   }
 
   async function onRemove(libraryId: string): Promise<void> {
-    setNotice(null);
-    await runTask(async () => {
-      const result = await api.removeLibrary(libraryId);
-      if (!result.ok && result.message !== 'Cancelled.') setNotice(result.message);
-    });
+    clearNotice();
+    await runTask(
+      async () => {
+        const result = await api.removeLibrary(libraryId);
+        if (result.ok) setImportSummary(null);
+        if (!result.ok && result.message !== 'Cancelled.') setNotice(result.message);
+      },
+      { preserveImportSummary: true },
+    );
   }
 
   function showCatalog(view: CatalogView): void {
@@ -523,6 +562,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   async function onExclude(): Promise<void> {
     const ids = [...selected];
     if (ids.length === 0) return;
+    clearNotice();
     await runTask(async () => {
       const result = await api.excludeVideos(ids);
       if (result.changed < result.requested) {
@@ -536,6 +576,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   async function onRestore(): Promise<void> {
     const ids = [...selected];
     if (ids.length === 0) return;
+    clearNotice();
     await runTask(async () => {
       await api.restoreVideos(ids);
     });
@@ -563,9 +604,6 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         });
         return;
       }
-      await reload(currentEditingIds ?? [...currentSelected]);
-      if (mainView === 'report') await refreshReport();
-      if (currentEditingIds) setEditorVersion((value) => value + 1);
       const suffix = `${result.skipped ? ` · ${result.skipped} unavailable` : ''}${result.conflicts ? ` · ${result.conflicts} ${result.conflicts === 1 ? 'conflict' : 'conflicts'}` : ''}`;
       focusEditNoticeRef.current = true;
       setEditNotice({
@@ -577,11 +615,19 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         token: result.undoToken,
         undoDescription: result.undoDescription,
       });
+      try {
+        await reload(currentEditingIds ?? [...currentSelected]);
+        if (currentEditingIds) setEditorVersion((value) => value + 1);
+        if (mainViewRef.current === 'report') {
+          await refreshReport();
+        }
+      } catch (caught) {
+        markVisibleReportOutdated();
+        setLoadError(messageOf(caught));
+      }
     } catch (caught) {
-      if (mainView === 'report' && report) setReportPossiblyOutdated(true);
-      setLoadError(
-        `${messageOf(caught)}${mainView === 'report' && report ? ' The report may be out of date.' : ''}`,
-      );
+      markVisibleReportOutdated();
+      setLoadError(messageOf(caught));
     } finally {
       undoBusyRef.current = false;
       setUndoBusy(false);
@@ -669,7 +715,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
                 reportOpenerRef.current = openReportButtonRef.current;
                 void onOpenReport();
               }}
-              disabled={busy}
+              disabled={busy || Boolean(editingIds)}
             >
               Open consolidation report
             </button>
@@ -707,7 +753,12 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
               {importedReportReady ? (
                 <>
                   {' '}
-                  <button type="button" onClick={showImportedReport} disabled={Boolean(editingIds)}>
+                  <button
+                    ref={importedReportButtonRef}
+                    type="button"
+                    onClick={() => void showImportedReport()}
+                    disabled={Boolean(editingIds)}
+                  >
                     Open report
                   </button>
                 </>
@@ -744,7 +795,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
               importSummary={importSummary}
               possiblyOutdated={reportPossiblyOutdated}
               focusVersion={reportFocusVersion}
-              dialogOpen={Boolean(editingIds)}
+              dialogOpen={Boolean(editingIds || playing)}
               onClose={() => {
                 setMainView('catalog');
                 queueMicrotask(() => {
@@ -911,9 +962,13 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
           onClose={() => {
             setEditorDirty(false);
             setEditingIds(null);
-            queueMicrotask(() =>
-              listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus(),
-            );
+            setTimeout(() => {
+              const selectedItem =
+                listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+              if (selectedItem) selectedItem.focus();
+              else if (importedReportReadyRef.current) importedReportButtonRef.current?.focus();
+              else catalogHeadingRef.current?.focus();
+            });
           }}
           onDirtyChange={setEditorDirty}
           onSaved={async (count, token) => {
@@ -1034,7 +1089,11 @@ function ConsolidationReportView({
           Back to videos
         </button>
       </div>
-      {possiblyOutdated ? <p className="report-stale">Report data may be out of date.</p> : null}
+      {possiblyOutdated ? (
+        <p className="report-stale" role="status">
+          Report data may be out of date.
+        </p>
+      ) : null}
       {importSummary ? (
         <p
           className={`import-summary${incomplete ? ' import-summary-incomplete' : ''}`}
@@ -1092,9 +1151,16 @@ function ReportItem({ item, unverified }: { item: ConsolidationItem; unverified:
             : 'Copy need unknown — identity is unverified.'}
         </p>
       ) : null}
-      {!unverified && item.hasUnverifiedCopies ? (
+      {!unverified &&
+      item.hasUnverifiedCopies &&
+      !(
+        copyNeedUnknown &&
+        item.unverifiedSources.length === 1 &&
+        item.unverifiedSources[0] === 'drive'
+      ) ? (
         <p className="unverified-hint">
-          Also has an unverified {item.unverifiedSources.join(' and ')} copy.
+          Also has an unverified{' '}
+          {item.unverifiedSources.join(' and ').replace('takeout', 'Takeout')} copy.
         </p>
       ) : null}
     </li>

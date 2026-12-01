@@ -259,6 +259,7 @@ export type ConsolidationItem = {
   wouldNeedCopying: boolean | null;
   /** A location exists whose identity could not be verified, even if another copy was verified. */
   hasUnverifiedCopies: boolean;
+  /** Sources whose possible copies could not be identity-verified; non-empty exactly when hasUnverifiedCopies is true. */
   unverifiedSources: ('drive' | 'takeout')[];
 };
 export type ConsolidationReport = {
