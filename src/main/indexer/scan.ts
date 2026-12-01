@@ -479,7 +479,13 @@ async function indexFile(
   });
   let metadataCreatedAt = probed.metadataCreatedAt;
   let retainedCaptureSupplier = false;
-  if (target) {
+  const replacingUnverifiedHashlessContent = Boolean(
+    hashMissing &&
+    location &&
+    !location.identityVerified &&
+    (location.sizeBytes !== stat.size || location.mtimeNs !== stat.mtimeNs),
+  );
+  if (target && !replacingUnverifiedHashlessContent) {
     const targetLocations = repo.locationsForVideo(target.id);
     const supplierLocation = target.capturedAtLocationId
       ? (targetLocations.find((item) => item.id === target.capturedAtLocationId) ?? null)

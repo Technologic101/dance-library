@@ -315,6 +315,9 @@ describe('review regressions', () => {
     const first = withTimes([supplier, other]);
     await scanLibrary(db, 'lib', first.deps, { thumbsDir: tempDir() });
     const videoId = (db.prepare(`SELECT id FROM videos`).get() as { id: string }).id;
+    const supplierId = (
+      db.prepare(`SELECT id FROM video_locations WHERE library_id = 'lib'`).get() as { id: string }
+    ).id;
     first.thumbs.add(`${videoId}.jpg`);
     await scanLibrary(db, 'other', first.deps, { thumbsDir: tempDir() });
 
@@ -329,14 +332,67 @@ describe('review regressions', () => {
         .get(),
     ).toEqual({
       date: '2019-01-01T00:00:00.000Z',
-      supplier: expect.any(String),
+      supplier: supplierId,
     });
 
     const recovered = withTimes([changedSupplier, other]);
     recovered.thumbs.add(`${videoId}.jpg`);
     await scanLibrary(db, 'lib', recovered.deps, { thumbsDir: tempDir() });
+    await scanLibrary(db, 'other', recovered.deps, { thumbsDir: tempDir() });
     expect(db.prepare(`SELECT captured_at AS date FROM videos`).get()).toEqual({
       date: '2019-01-01T00:00:00.000Z',
+    });
+  });
+
+  it('replaces a date read from unverified hashless content when the file changes', async () => {
+    const db = openCatalog(path.join(tempDir(), 'catalog.sqlite'));
+    databases.push(db);
+    addLibrary(db);
+    const first = largeDeps({
+      directories: ['D:\\dance'],
+      files: [original],
+      failHash: new Set([original.path]),
+    });
+    first.deps.probe = async () => ({
+      durationMs: 1000,
+      width: 320,
+      height: 240,
+      videoCodec: 'h264',
+      metadataCreatedAt: '2018-01-01T00:00:00.000Z',
+      error: null,
+    });
+    await scanLibrary(db, 'lib', first.deps, { thumbsDir: tempDir() });
+
+    const replacement = {
+      ...original,
+      size: original.size + 1,
+      mtimeNs: '20',
+      hash: 'replacement-hash',
+      fullHash: 'replacement-full-hash',
+    };
+    const second = largeDeps({ directories: ['D:\\dance'], files: [replacement] });
+    second.deps.probe = async () => ({
+      durationMs: 1000,
+      width: 320,
+      height: 240,
+      videoCodec: 'h264',
+      metadataCreatedAt: '2024-01-01T00:00:00.000Z',
+      error: null,
+    });
+    await scanLibrary(db, 'lib', second.deps, { thumbsDir: tempDir() });
+
+    expect(
+      db
+        .prepare(
+          `SELECT v.captured_at AS date, v.content_hash AS hash,
+                  vl.identity_verified AS verified
+           FROM videos v JOIN video_locations vl ON vl.video_id = v.id`,
+        )
+        .get(),
+    ).toEqual({
+      date: '2024-01-01T00:00:00.000Z',
+      hash: 'replacement-hash',
+      verified: 1,
     });
   });
 

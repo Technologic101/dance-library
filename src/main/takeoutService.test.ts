@@ -282,18 +282,55 @@ describe('Google Photos Takeout import and consolidation', () => {
     });
   });
 
+  it('assigns a tied sidecar after the other video is matched at a higher score', async () => {
+    const root = fixture();
+    const takeout = path.join(root, 'takeout');
+    write(path.join(takeout, 'clip(1).mp4'), 'first');
+    write(path.join(takeout, 'clip (1).mp4'), 'second');
+    write(
+      path.join(takeout, 'clip(1).mp4.json'),
+      JSON.stringify({
+        title: 'clip(1).mp4',
+        photoTakenTime: { timestamp: '1704164645' },
+      }),
+    );
+    write(
+      path.join(takeout, 'clip.mp4.supplemental-metadata(1).json'),
+      JSON.stringify({ title: 'clip.mp4', photoTakenTime: { timestamp: '1704251045' } }),
+    );
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+
+    const result = await createLibraryService(db, path.join(root, 'thumbs'), deps()).importTakeout(
+      takeout,
+    );
+
+    expect(result.sidecarsRead).toBe(2);
+    const rows = db
+      .prepare(
+        `SELECT vl.filename, v.captured_at AS date
+         FROM video_locations vl JOIN videos v ON v.id = vl.video_id`,
+      )
+      .all() as { filename: string; date: string }[];
+    expect(Object.fromEntries(rows.map((row) => [row.filename, row.date]))).toEqual({
+      'clip(1).mp4': '2024-01-02T03:04:05.000Z',
+      'clip (1).mp4': '2024-01-03T03:04:05.000Z',
+    });
+  });
+
   it('yields while building indexes and resolving a tie group', async () => {
     const root = fixture();
     const takeout = path.join(root, 'takeout');
-    write(path.join(takeout, 'clip.mp4'), 'clip');
-    for (const [name, timestamp] of [
-      ['a.json', '1704164645'],
-      ['b.json', '1704251045'],
-    ])
-      write(
-        path.join(takeout, name),
-        JSON.stringify({ title: 'clip.mp4', photoTakenTime: { timestamp } }),
-      );
+    write(path.join(takeout, 'clip(1).mp4'), 'first');
+    write(path.join(takeout, 'clip (1).mp4'), 'second');
+    write(
+      path.join(takeout, 'clip(1).mp4.json'),
+      JSON.stringify({ title: 'clip(1).mp4', photoTakenTime: { timestamp: '1704164645' } }),
+    );
+    write(
+      path.join(takeout, 'clip.mp4.supplemental-metadata(1).json'),
+      JSON.stringify({ title: 'clip.mp4', photoTakenTime: { timestamp: '1704251045' } }),
+    );
     const db = openCatalog(path.join(root, 'catalog.sqlite'));
     databases.push(db);
     const service = createLibraryService(db, path.join(root, 'thumbs'), deps());

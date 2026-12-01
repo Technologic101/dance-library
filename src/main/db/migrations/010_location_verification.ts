@@ -11,6 +11,10 @@ export const migration010: Migration = {
         CHECK (identity_verified IN (0, 1));
       ALTER TABLE videos ADD COLUMN captured_at_location_id TEXT;
 
+      UPDATE video_locations
+      SET identity_verified = 0
+      WHERE video_id IN (SELECT id FROM videos WHERE content_hash IS NULL);
+
       UPDATE videos
       SET captured_at_location_id = (
         SELECT vl.id

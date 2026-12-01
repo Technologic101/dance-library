@@ -239,9 +239,7 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
     }
     const sidecars: {
       file: string;
-      name: string;
       part: SidecarPart | null;
-      base: string;
       truncated: boolean;
       duplicate: number;
       title: string | null;
@@ -259,9 +257,7 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
       const title = typeof json.title === 'string' ? json.title : null;
       sidecars.push({
         file: full,
-        name,
         part,
-        base,
         truncated: normalizedBase.length === 46,
         duplicate: part?.duplicate ?? Number(trailingDuplicate?.[1] ?? 0),
         title,
@@ -348,21 +344,6 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
       proposals,
       (item) => `${item.sidecar}\0${item.score}`,
     );
-    const preferredSidecarVideo = new Map<string, string | null>();
-    lastYield = Date.now();
-    for (const [key, tied] of proposalsBySidecarScore) {
-      lastYield = await yieldIfElapsed(lastYield);
-      if (tied.length < 2) continue;
-      const original = tied.find((candidate) => {
-        const candidateName = normalizedName(path.basename(candidate.video));
-        return tied.every(
-          (other) =>
-            other === candidate ||
-            normalizedName(editedSiblingName(path.basename(other.video)) ?? '') === candidateName,
-        );
-      });
-      preferredSidecarVideo.set(key, original?.video ?? null);
-    }
     for (const tied of proposalsByVideoScore.values())
       tied.sort((a, b) => a.sidecar.localeCompare(b.sidecar));
     const usedVideos = new Set<string>();
@@ -384,12 +365,26 @@ async function matchSidecars(files: string[]): Promise<Map<string, string>> {
         const preferred = videoTies.find((item) => !usedSidecars.has(item.sidecar));
         if (preferred !== proposal) continue;
       }
-      const preferredVideo = preferredSidecarVideo.get(`${proposal.sidecar}\0${proposal.score}`);
-      if (preferredVideo === null) {
-        ambiguousVideos.add(proposal.video);
-        continue;
+      // Resolve sidecar ties only when an assignment reaches them. Higher-score
+      // proposals may already have consumed one of the videos in this group.
+      const sidecarTies = (
+        proposalsBySidecarScore.get(`${proposal.sidecar}\0${proposal.score}`) ?? []
+      ).filter((candidate) => !usedVideos.has(candidate.video));
+      if (sidecarTies.length > 1) {
+        const original = sidecarTies.find((candidate) => {
+          const candidateName = normalizedName(path.basename(candidate.video));
+          return sidecarTies.every(
+            (other) =>
+              other === candidate ||
+              normalizedName(editedSiblingName(path.basename(other.video)) ?? '') === candidateName,
+          );
+        });
+        if (!original) {
+          for (const candidate of sidecarTies) ambiguousVideos.add(candidate.video);
+          continue;
+        }
+        if (proposal.video !== original.video) continue;
       }
-      if (preferredVideo !== undefined && proposal.video !== preferredVideo) continue;
       result.set(proposal.video, proposal.sidecar);
       usedVideos.add(proposal.video);
       usedSidecars.add(proposal.sidecar);
