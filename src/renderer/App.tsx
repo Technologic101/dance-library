@@ -417,8 +417,8 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
       setCopyPlanPossiblyOutdated(false);
       return next;
     } catch (caught) {
-      if (request === planRequestRef.current && mainViewRef.current === 'copy-plan')
-        setCopyPlanPossiblyOutdated(true);
+      if (request !== planRequestRef.current) return null;
+      if (mainViewRef.current === 'copy-plan') setCopyPlanPossiblyOutdated(true);
       throw caught;
     }
   }
@@ -427,6 +427,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     task: () => Promise<void>,
     options: { importTask?: boolean; preserveImportSummary?: boolean } = {},
   ): Promise<void> {
+    ++planRequestRef.current;
     setBusy(true);
     setLoadError(null);
     try {
@@ -434,7 +435,8 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
       if (!options.importTask && !options.preserveImportSummary) setImportSummary(null);
       await reload();
       if (!options.importTask && mainViewRef.current === 'report') await refreshReport();
-      else if (!options.importTask) markPlanningViewsOutdated();
+      else if (!options.importTask || mainViewRef.current === 'copy-plan')
+        markPlanningViewsOutdated();
     } catch (caught) {
       markVisibleReportOutdated();
       markPlanningViewsOutdated();
@@ -866,6 +868,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
             <CopyPlanView
               api={api}
               plan={copyPlan}
+              busy={busy}
               titles={
                 new Map(
                   report
@@ -1258,6 +1261,7 @@ const copyReasonLabels: Record<CopyPlanReason, string> = {
 function CopyPlanView({
   api,
   plan,
+  busy,
   titles,
   dialogOpen,
   possiblyOutdated,
@@ -1266,6 +1270,7 @@ function CopyPlanView({
 }: {
   api: DanceLibraryApi;
   plan: CopyDryRunPlan;
+  busy: boolean;
   titles: ReadonlyMap<string, string>;
   dialogOpen: boolean;
   possiblyOutdated: boolean;
@@ -1277,6 +1282,7 @@ function CopyPlanView({
   const [folder, setFolder] = useState(plan.libraryPath);
   const [changing, setChanging] = useState(false);
   const [pathError, setPathError] = useState<string | null>(null);
+  const [rebuildError, setRebuildError] = useState<string | null>(null);
   useEffect(() => {
     if (!dialogOpen) headingRef.current?.focus();
   }, [dialogOpen]);
@@ -1285,10 +1291,15 @@ function CopyPlanView({
   async function changeFolder(): Promise<void> {
     setChanging(true);
     setPathError(null);
+    setRebuildError(null);
     try {
       const resolved = await api.setManagedLibraryPath(folder);
       setFolder(resolved);
-      await onRebuild();
+      try {
+        await onRebuild();
+      } catch (caught) {
+        setRebuildError(messageOf(caught));
+      }
     } catch (caught) {
       setPathError(messageOf(caught));
     } finally {
@@ -1298,11 +1309,11 @@ function CopyPlanView({
   }
 
   async function rebuildDisplayedPlan(): Promise<void> {
-    setPathError(null);
+    setRebuildError(null);
     try {
       await onRebuild();
     } catch (caught) {
-      setPathError(messageOf(caught));
+      setRebuildError(messageOf(caught));
     }
   }
 
@@ -1330,7 +1341,7 @@ function CopyPlanView({
       <section className="copy-plan-library" aria-labelledby="copy-plan-library-heading">
         <h3 id="copy-plan-library-heading">Managed library folder</h3>
         <p>Future approved copies will go into this folder.</p>
-        <p className="file-path">Current folder: {plan.libraryPath}</p>
+        <p className="file-path">Plan built for: {plan.libraryPath}</p>
         <form
           className="copy-plan-path"
           onSubmit={(event) => {
@@ -1343,9 +1354,9 @@ function CopyPlanView({
             id="managed-library-path"
             value={folder}
             onChange={(event) => setFolder(event.target.value)}
-            disabled={changing}
+            disabled={busy || changing}
           />
-          <button ref={changeFolderButtonRef} type="submit" disabled={changing}>
+          <button ref={changeFolderButtonRef} type="submit" disabled={busy || changing}>
             {changing ? 'Changing folder…' : 'Change folder'}
           </button>
         </form>
@@ -1354,17 +1365,21 @@ function CopyPlanView({
       {possiblyOutdated ? (
         <p className="report-stale" role="status">
           This plan may be out of date.{' '}
-          <button type="button" onClick={() => void rebuildDisplayedPlan()}>
+          <button
+            type="button"
+            disabled={busy || changing}
+            onClick={() => void rebuildDisplayedPlan()}
+          >
             Rebuild plan
           </button>
         </p>
       ) : null}
+      {rebuildError ? <p role="alert">{rebuildError}</p> : null}
       <section
-        className={`copy-plan-summary${!plan.hasEnoughSpace ? ' report-stale' : ''}`}
+        className={`copy-plan-summary${plan.candidates.length > 0 && !plan.hasEnoughSpace ? ' report-stale' : ''}`}
         aria-label="Plan totals"
-        role="status"
       >
-        <p>
+        <p role="status" aria-label="Plan totals">
           <strong>
             {plan.candidates.length} {plan.candidates.length === 1 ? 'clip' : 'clips'}
           </strong>{' '}

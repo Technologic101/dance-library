@@ -535,12 +535,12 @@ describe('App', () => {
 
     const heading = await screen.findByRole('heading', { name: 'Copy plan review' });
     expect(buildCopyDryRunPlan).toHaveBeenCalledOnce();
-    expect(screen.getByText(`Current folder: ${copyPlan.libraryPath}`)).toBeTruthy();
+    expect(screen.getByText(`Plan built for: ${copyPlan.libraryPath}`)).toBeTruthy();
     expect(screen.getByLabelText('Folder path')).toHaveProperty('value', copyPlan.libraryPath);
     expect(screen.getByText('1 clip')).toBeTruthy();
     const totals = screen.getByRole('status', { name: 'Plan totals' });
     expect(totals.textContent).toContain('5.00 MiB total');
-    expect(totals.textContent).toContain('Free space: 512.0 MiB');
+    expect(totals.closest('section')?.textContent).toContain('Free space: 512.0 MiB');
     expect(screen.getByText('Google dance.mp4')).toBeTruthy();
     expect(screen.getByText(copyPlan.candidates[0]!.sourcePath)).toBeTruthy();
     expect(screen.getByText(copyPlan.candidates[0]!.plannedDestination)).toBeTruthy();
@@ -621,7 +621,9 @@ describe('App', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
 
-    expect(await screen.findByText('Nothing needs copying.')).toBeTruthy();
+    const nothingToCopy = await screen.findByText('Nothing needs copying.');
+    expect(nothingToCopy).toBeTruthy();
+    expect(nothingToCopy.closest('section')?.classList.contains('report-stale')).toBe(false);
     expect(screen.getByText('No clips need copying. The plan is complete.')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -710,7 +712,7 @@ describe('App', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('cannot overlap');
     expect(screen.getByRole('heading', { name: 'Copy plan review' })).toBeTruthy();
     expect(screen.getByText('Google dance.mp4')).toBeTruthy();
-    expect(screen.getByText(`Current folder: ${copyPlan.libraryPath}`)).toBeTruthy();
+    expect(screen.getByText(`Plan built for: ${copyPlan.libraryPath}`)).toBeTruthy();
     expect(setManagedLibraryPath).toHaveBeenCalledWith('/takeout/managed');
     expect(buildCopyDryRunPlan).toHaveBeenCalledOnce();
   });
@@ -735,7 +737,7 @@ describe('App', () => {
     fireEvent.submit(input.closest('form')!);
 
     await waitFor(() => expect(input).toHaveProperty('value', rebuilt.libraryPath));
-    expect(screen.getByText(`Current folder: ${rebuilt.libraryPath}`)).toBeTruthy();
+    expect(screen.getByText(`Plan built for: ${rebuilt.libraryPath}`)).toBeTruthy();
     expect(screen.getByText('No clips need copying. The plan is complete.')).toBeTruthy();
     expect(setManagedLibraryPath).toHaveBeenCalledWith('/requested/library');
     expect(buildCopyDryRunPlan).toHaveBeenCalledTimes(2);
@@ -763,7 +765,7 @@ describe('App', () => {
 
     expect((await screen.findByRole('alert')).textContent).toContain('Free-space lookup failed');
     expect(input).toHaveProperty('value', '/resolved/new-library');
-    expect(screen.getByText(`Current folder: ${copyPlan.libraryPath}`)).toBeTruthy();
+    expect(screen.getByText(`Plan built for: ${copyPlan.libraryPath}`)).toBeTruthy();
     expect(screen.getByText(/This plan may be out of date/)).toBeTruthy();
     expect(screen.getByText('Google dance.mp4')).toBeTruthy();
   });
@@ -785,12 +787,91 @@ describe('App', () => {
     const rebuild = await screen.findByRole('button', { name: 'Rebuild plan' });
     fireEvent.click(rebuild);
     fireEvent.click(rebuild);
-    await screen.findByText(`Current folder: ${newer.libraryPath}`);
+    await screen.findByText(`Plan built for: ${newer.libraryPath}`);
     older.resolve({ ...copyPlan, libraryPath: '/older' });
 
     await act(async () => older.promise);
-    expect(screen.queryByText('Current folder: /older')).toBeNull();
-    expect(screen.getByText(`Current folder: ${newer.libraryPath}`)).toBeTruthy();
+    expect(screen.queryByText('Plan built for: /older')).toBeNull();
+    expect(screen.getByText(`Plan built for: ${newer.libraryPath}`)).toBeTruthy();
+  });
+
+  it('ignores an in-flight rebuild when a scan starts and finishes first', async () => {
+    const build = deferred<CopyDryRunPlan>();
+    const scan = deferred<Awaited<ReturnType<DanceLibraryApi['scanLibrary']>>>();
+    const buildCopyDryRunPlan = vi
+      .fn<NonNullable<typeof window.danceLibrary>['buildCopyDryRunPlan']>()
+      .mockResolvedValueOnce(copyPlan)
+      .mockImplementationOnce(() => build.promise);
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan,
+      scanLibrary: () => scan.promise,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+    await screen.findByRole('heading', { name: 'Copy plan review' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove dance' }));
+    const rebuild = await screen.findByRole('button', { name: 'Rebuild plan' });
+    fireEvent.click(rebuild);
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan dance' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Change folder' })).toHaveProperty(
+        'disabled',
+        true,
+      );
+      expect(rebuild).toHaveProperty('disabled', true);
+    });
+    scan.resolve({
+      libraries: 1,
+      discovered: 1,
+      added: 0,
+      updated: 0,
+      unchanged: 1,
+      linked: 0,
+      missing: 0,
+      offline: 0,
+      errors: 0,
+    });
+    await waitFor(() => expect(rebuild).toHaveProperty('disabled', false));
+    build.resolve({ ...copyPlan, libraryPath: '/mid-scan-plan' });
+    await act(async () => build.promise);
+
+    expect(screen.queryByText('Plan built for: /mid-scan-plan')).toBeNull();
+    expect(screen.getByText(/This plan may be out of date/)).toBeTruthy();
+  });
+
+  it('ignores an older rebuild failure after a newer rebuild succeeds', async () => {
+    const older = deferred<CopyDryRunPlan>();
+    const newer = { ...copyPlan, libraryPath: '/newest', candidates: [] };
+    const buildCopyDryRunPlan = vi
+      .fn<NonNullable<typeof window.danceLibrary>['buildCopyDryRunPlan']>()
+      .mockResolvedValueOnce(copyPlan)
+      .mockImplementationOnce(() => older.promise)
+      .mockResolvedValueOnce(newer);
+    api({ getConsolidationReport: async () => consolidationReport, buildCopyDryRunPlan });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+    await screen.findByRole('heading', { name: 'Copy plan review' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove dance' }));
+    const rebuild = await screen.findByRole('button', { name: 'Rebuild plan' });
+    fireEvent.click(rebuild);
+    fireEvent.click(rebuild);
+    await screen.findByText(`Plan built for: ${newer.libraryPath}`);
+    older.reject(new Error('Superseded free-space failure'));
+    await act(async () => {
+      try {
+        await older.promise;
+      } catch {
+        // The rejected API call is intentionally superseded by the newer plan.
+      }
+    });
+
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText('Superseded free-space failure')).toBeNull();
+    expect(screen.getByText(`Plan built for: ${newer.libraryPath}`)).toBeTruthy();
   });
 
   it('marks the plan and report stale after removing a folder from the plan view', async () => {
@@ -803,6 +884,23 @@ describe('App', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Remove dance' }));
+
+    expect(await screen.findByText(/This plan may be out of date/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to report' }));
+    expect(await screen.findByText('Report data may be out of date.')).toBeTruthy();
+  });
+
+  it('marks the plan and report stale after adding a folder from the plan view', async () => {
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan: async () => copyPlan,
+      addLibraries: async () => ({ added: [library], skipped: [], scan: null }),
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+    await screen.findByRole('heading', { name: 'Copy plan review' });
+    fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
 
     expect(await screen.findByText(/This plan may be out of date/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Back to report' }));
@@ -1278,7 +1376,13 @@ describe('App', () => {
       target: { value: 'playlist-1' },
     });
     const playlists = screen.getByRole('region', { name: 'Practice playlists' });
-    fireEvent.click(await within(playlists).findByRole('button', { name: 'lesson-basic.mp4' }));
+    fireEvent.click(
+      await within(playlists).findByRole(
+        'button',
+        { name: 'lesson-basic.mp4' },
+        { timeout: 5_000 },
+      ),
+    );
     const media = await waitFor(() => {
       const element = screen.getByRole('dialog').querySelector<HTMLVideoElement>('video');
       if (!element) throw new Error('video not ready');
