@@ -459,14 +459,16 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     await runTask(
       async () => {
         const result = await api.addLibraries();
-        if (result.added.length || result.scan) {
+        const skipped = skippedMessage(result);
+        if ((result.added.length || result.scan) && !skipped) {
           clearNotice();
           setImportSummary(null);
         }
-        const skipped = skippedMessage(result);
         if (skipped) {
-          setNotice(skipped);
-          setImportedReportReady(false);
+          setNotice((current) =>
+            importedReportReadyRef.current && current ? `${current} ${skipped}` : skipped,
+          );
+          if (!importedReportReadyRef.current) setImportedReportReady(false);
         } else if (result.added.length || result.scan) {
           setNotice(null);
         }

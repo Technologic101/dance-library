@@ -1248,6 +1248,38 @@ describe('App', () => {
     expect(screen.getByText(/2 errors · 1 offline/)).toBeTruthy();
   });
 
+  it('keeps an incomplete deferred import visible when add skips a folder', async () => {
+    let finishImport!: (value: TakeoutImportResult) => void;
+    api({
+      importTakeout: () => new Promise((resolve) => (finishImport = resolve)),
+      addLibraries: async () => ({
+        added: [],
+        skipped: [{ path: '/dance', message: 'That folder is already in the library.' }],
+        scan: null,
+      }),
+      getConsolidationReport: async () => consolidationReport,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import Takeout folder' }));
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    await openEditorAfterSelection();
+    await act(async () =>
+      finishImport({
+        ...takeoutResult,
+        scan: { ...takeoutResult.scan, errors: 2, offline: 1 },
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
+
+    expect(await screen.findByText(/2 errors and 1 offline folders/)).toBeTruthy();
+    expect(screen.getByText(/That folder is already in the library/)).toBeTruthy();
+    const openReport = screen.getByRole('button', { name: 'Open report' });
+    fireEvent.click(openReport);
+    expect(await screen.findByText(/Import summary:/)).toBeTruthy();
+    expect(screen.getByText(/2 errors · 1 offline/)).toBeTruthy();
+  });
+
   it('disables the deferred Open report action while another task is busy', async () => {
     let finishImport!: (value: TakeoutImportResult) => void;
     const add = deferred<Awaited<ReturnType<DanceLibraryApi['addLibraries']>>>();
@@ -1631,8 +1663,13 @@ describe('App', () => {
         available: 1,
       },
     ];
-    let finishSave!: () => void;
-    const pendingSave = new Promise<void>((resolve) => (finishSave = resolve));
+    const pendingSave = deferred<void>();
+    const setPlaylistEntryLoop = vi.fn(async (id, loopA, loopB, speed) => {
+      await pendingSave.promise;
+      entries = entries.map((entry) =>
+        entry.id === id ? { ...entry, loopA, loopB, speed } : entry,
+      );
+    });
     api({
       listPlaylists: async () => [
         {
@@ -1643,12 +1680,7 @@ describe('App', () => {
         },
       ],
       listPlaylistEntries: async () => entries,
-      setPlaylistEntryLoop: async (id, loopA, loopB, speed) => {
-        await pendingSave;
-        entries = entries.map((entry) =>
-          entry.id === id ? { ...entry, loopA, loopB, speed } : entry,
-        );
-      },
+      setPlaylistEntryLoop,
     });
     render(<App />);
     fireEvent.change(await screen.findByRole('combobox', { name: /Playlist/ }), {
@@ -1672,10 +1704,14 @@ describe('App', () => {
     media.currentTime = 4;
     fireEvent.click(screen.getByRole('button', { name: 'Set B' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save loop to this entry' }));
+    await waitFor(() => expect(setPlaylistEntryLoop).toHaveBeenCalledWith('entry-1', 2, 4, 1));
     fireEvent.keyDown(window, { key: 'n' });
     expect(screen.getByRole('dialog').getAttribute('aria-label')).toBe('Practice social.mov');
-    finishSave();
-    await waitFor(() => expect(entries[0]).toMatchObject({ loopA: 2, loopB: 4 }));
+    await act(async () => {
+      pendingSave.resolve();
+      await pendingSave.promise;
+    });
+    expect(entries[0]).toMatchObject({ loopA: 2, loopB: 4 });
     expect(screen.getByRole('dialog').getAttribute('aria-label')).toBe('Practice social.mov');
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
