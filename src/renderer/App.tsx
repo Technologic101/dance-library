@@ -440,8 +440,8 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
       if (!options.importTask && !options.preserveImportSummary) setImportSummary(null);
       await reload();
       if (!options.importTask && mainViewRef.current === 'report') await refreshReport();
-      else if (!options.importTask || mainViewRef.current === 'copy-plan')
-        markPlanningViewsOutdated();
+      else if (!options.importTask) markPlanningViewsOutdated();
+      else if (mainViewRef.current === 'copy-plan') setCopyPlanPossiblyOutdated(true);
     } catch (caught) {
       if (!options.importTask || !taskCompleted) {
         markVisibleReportOutdated();
@@ -463,7 +463,13 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
           clearNotice();
           setImportSummary(null);
         }
-        setNotice(skippedMessage(result));
+        const skipped = skippedMessage(result);
+        if (skipped) {
+          setNotice(skipped);
+          setImportedReportReady(false);
+        } else if (result.added.length || result.scan) {
+          setNotice(null);
+        }
       },
       { preserveImportSummary: true },
     );
@@ -1307,8 +1313,11 @@ function CopyPlanView({
   const [changing, setChanging] = useState(false);
   const [pathError, setPathError] = useState<string | null>(null);
   const [rebuildError, setRebuildError] = useState<string | null>(null);
+  const focusedHeadingRef = useRef(false);
   useEffect(() => {
-    if (!dialogOpen) headingRef.current?.focus();
+    if (dialogOpen || focusedHeadingRef.current) return;
+    focusedHeadingRef.current = true;
+    headingRef.current?.focus();
   }, [dialogOpen]);
   useEffect(() => setFolder(plan.libraryPath), [plan.libraryPath]);
   useEffect(() => setRebuildError(null), [busy, plan]);
