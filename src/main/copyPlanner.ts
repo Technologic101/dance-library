@@ -25,6 +25,7 @@ export type PlannerFs = {
   freeBytes: (folder: string) => Promise<number>;
   hashFile: (file: string) => Promise<string>;
   stat?: (file: string) => { size: number; mtimeNs: string };
+  isReadable?: (file: string) => boolean;
   isDirectory?: (folder: string) => boolean;
 };
 
@@ -53,6 +54,14 @@ const defaultFs: PlannerFs = {
   stat(file) {
     const value = fs.statSync(file, { bigint: true });
     return { size: Number(value.size), mtimeNs: value.mtimeNs.toString() };
+  },
+  isReadable(file) {
+    try {
+      fs.accessSync(file, fs.constants.R_OK);
+      return true;
+    } catch {
+      return false;
+    }
   },
   isDirectory(folder) {
     try {
@@ -217,6 +226,10 @@ export function createCopyPlanner(
         continue;
       }
       if (sizeBytes <= 0) {
+        skips.push(item(source, baseDestination, sizeBytes, 'source-unavailable'));
+        continue;
+      }
+      if (!(io.isReadable ?? defaultFs.isReadable!)(source.sourcePath)) {
         skips.push(item(source, baseDestination, sizeBytes, 'source-unavailable'));
         continue;
       }

@@ -606,6 +606,37 @@ h2 {
   color: #ffd28c;
   font-weight: 600;
 }
+.report-actions,
+.copy-plan-path {
+  display: flex;
+  align-items: end;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+.copy-plan-library,
+.copy-plan-summary {
+  margin-top: 1rem;
+  padding: 1rem;
+  border: 1px solid #5a4d45;
+  border-radius: 8px;
+  background: #241d1a;
+}
+.copy-plan-library p,
+.copy-plan-summary p {
+  margin: 0.35rem 0;
+}
+.copy-plan-path label {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 28rem;
+  gap: 0.3rem;
+}
+.copy-plan-path input {
+  width: 100%;
+}
+.file-path {
+  overflow-wrap: anywhere;
+}
 
 footer {
   display: flex;

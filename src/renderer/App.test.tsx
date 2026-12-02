@@ -7,6 +7,7 @@ import type {
   BulkVideoUpdate,
   CatalogFacets,
   ConsolidationReport,
+  CopyDryRunPlan,
   DanceLibraryApi,
   LibrarySummary,
   PlaylistEntry,
@@ -170,6 +171,38 @@ const consolidationReport: ConsolidationReport = {
       unverifiedSources: ['takeout'],
     },
   ],
+};
+
+const copyPlan: CopyDryRunPlan = {
+  libraryPath: '/archive/Dance Library',
+  candidates: [
+    {
+      videoId: 'google',
+      sourcePath: '/takeout/Google lesson.mp4',
+      plannedDestination: '/archive/Dance Library/Takeout imports/2024/Google lesson.mp4',
+      sizeBytes: 5 * 1024 * 1024,
+      reason: 'google-only',
+    },
+  ],
+  skips: [
+    {
+      videoId: 'both',
+      sourcePath: '/downloads/Shared lesson.mp4',
+      plannedDestination: '/archive/Dance Library/Takeout imports/2024/Shared lesson.mp4',
+      sizeBytes: 1024,
+      reason: 'verified-durable-copy',
+    },
+    {
+      videoId: 'unknown',
+      sourcePath: '/takeout/Unknown.mp4',
+      plannedDestination: '/archive/Dance Library/Takeout imports/2024/Unknown.mp4',
+      sizeBytes: 2048,
+      reason: 'verification-unknown',
+    },
+  ],
+  totalBytes: 5 * 1024 * 1024,
+  freeBytes: 512 * 1024 * 1024,
+  hasEnoughSpace: true,
 };
 
 const takeoutResult: TakeoutImportResult = {
@@ -477,6 +510,100 @@ describe('App', () => {
     expect(getConsolidationReport).toHaveBeenCalledOnce();
     expect(importTakeout).not.toHaveBeenCalled();
     expect(screen.getByText('Google dance.mp4')).toBeTruthy();
+  });
+
+  it('opens and clearly presents the read-only copy plan', async () => {
+    const buildCopyDryRunPlan = vi.fn(async () => copyPlan);
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    const opener = await screen.findByRole('button', { name: 'Review copy plan' });
+    fireEvent.click(opener);
+
+    const heading = await screen.findByRole('heading', { name: 'Copy plan review' });
+    expect(buildCopyDryRunPlan).toHaveBeenCalledOnce();
+    expect(screen.getByLabelText('Folder path')).toHaveProperty('value', copyPlan.libraryPath);
+    expect(screen.getByText('1 clip')).toBeTruthy();
+    const totals = screen.getByRole('region', { name: 'Plan totals' });
+    expect(totals.textContent).toContain('5.00 MiB total');
+    expect(totals.textContent).toContain('Free space: 512.0 MiB');
+    expect(screen.getByText('Google dance.mp4')).toBeTruthy();
+    expect(screen.getByText(copyPlan.candidates[0]!.sourcePath)).toBeTruthy();
+    expect(screen.getByText(copyPlan.candidates[0]!.plannedDestination)).toBeTruthy();
+    expect(screen.getByText('A verified durable copy already exists.')).toBeTruthy();
+    expect(screen.getByText(/not ready to copy/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /copy|approve/i })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to report' }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Review copy plan' })),
+    );
+  });
+
+  it('shows an empty copy plan as a success state', async () => {
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan: async () => ({
+        ...copyPlan,
+        candidates: [],
+        skips: [],
+        totalBytes: 0,
+        freeBytes: 0,
+        hasEnoughSpace: true,
+      }),
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+
+    expect(await screen.findByText('Nothing needs copying.')).toBeTruthy();
+    expect(screen.getByText('No clips need copying. The plan is complete.')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('explains unknown and insufficient free space', async () => {
+    const buildCopyDryRunPlan = vi
+      .fn<NonNullable<typeof window.danceLibrary>['buildCopyDryRunPlan']>()
+      .mockResolvedValueOnce({ ...copyPlan, freeBytes: null, hasEnoughSpace: false })
+      .mockResolvedValueOnce({ ...copyPlan, freeBytes: 1024, hasEnoughSpace: false });
+    api({ getConsolidationReport: async () => consolidationReport, buildCopyDryRunPlan });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+    expect(await screen.findByText('Free space: Unknown')).toBeTruthy();
+    expect(screen.getByText(/Space must be checked/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to report' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review copy plan' }));
+    expect(await screen.findByText(/requires its copy total plus 100 MiB/)).toBeTruthy();
+  });
+
+  it('keeps the current plan visible when a library path change fails', async () => {
+    const setManagedLibraryPath = vi.fn(async () => {
+      throw new Error('The managed library cannot overlap a Google Takeout folder.');
+    });
+    const buildCopyDryRunPlan = vi.fn(async () => copyPlan);
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan,
+      setManagedLibraryPath,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+    const input = await screen.findByLabelText('Folder path');
+    fireEvent.change(input, { target: { value: '/takeout/managed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Change folder' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('cannot overlap');
+    expect(screen.getByRole('heading', { name: 'Copy plan review' })).toBeTruthy();
+    expect(screen.getByText('Google dance.mp4')).toBeTruthy();
+    expect(setManagedLibraryPath).toHaveBeenCalledWith('/takeout/managed');
+    expect(buildCopyDryRunPlan).toHaveBeenCalledOnce();
   });
 
   it('shows report import failures and progress, then allows a second import', async () => {
