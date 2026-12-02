@@ -1036,11 +1036,17 @@ const reportBuckets: {
   title: string;
   description: string;
 }[] = [
-  { key: 'both', title: 'Both', description: 'Verified in Google Takeout and on a drive.' },
+  {
+    key: 'both',
+    title: 'Both',
+    description:
+      'Verified in Google Takeout and on a drive; Downloads or Desktop copies may still need durable storage.',
+  },
   {
     key: 'driveOnly',
     title: 'Drive only',
-    description: 'Verified on a drive, but with no verified Google Takeout copy.',
+    description:
+      'Verified on a drive, but with no verified Google Takeout copy; Downloads or Desktop copies may still need durable storage.',
   },
   {
     key: 'googleOnly',

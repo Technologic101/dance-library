@@ -4,7 +4,7 @@ import type Database from 'better-sqlite3';
 import type { ConsolidationItem, ConsolidationReport, TakeoutImportResult } from '../shared/api';
 import { VIDEO_EXTENSIONS, walkLibrary } from './indexer/walk';
 import { pathKey } from './indexer/paths';
-import { isPathWithin, isTempLikePath } from './pathClassification';
+import { createTempPathClassifier } from './pathClassification';
 
 type JsonObject = Record<string, unknown>;
 type MetadataResult = { sidecars: number; albums: number; errors: number };
@@ -76,10 +76,10 @@ export async function applyTakeoutMetadata(
   return { sidecars, albums, errors };
 }
 
-export function consolidationReport(db: Database.Database): ConsolidationReport {
-  const managed = db
-    .prepare(`SELECT value FROM app_settings WHERE key = 'managed_library_path'`)
-    .get() as { value: string } | undefined;
+export function consolidationReport(
+  db: Database.Database,
+  tempRoots: readonly string[] = [],
+): ConsolidationReport {
   const rows = db
     .prepare(
       `SELECT v.id, COALESCE(v.title, MIN(vl.filename)) AS title,
@@ -88,7 +88,7 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
          MAX(CASE WHEN l.source_kind = 'folder' AND vl.presence = 'present' AND vl.identity_verified = 0 THEN 1 ELSE 0 END) AS hasUnverifiedDrive,
          MAX(CASE WHEN l.source_kind = 'takeout' AND vl.presence = 'present' AND vl.identity_verified = 0 THEN 1 ELSE 0 END) AS hasUnverifiedTakeout,
          json_group_array(DISTINCT CASE WHEN vl.presence = 'present' AND vl.identity_verified = 1 THEN
-           json_object('path', vl.path, 'sourceKind', l.source_kind) END) AS verifiedLocations,
+           json_object('path', vl.path, 'sourceKind', l.source_kind, 'availability', l.availability) END) AS verifiedLocations,
          json_group_array(DISTINCT CASE WHEN al.source_kind = 'takeout' AND avl.presence = 'present' AND avl.identity_verified = 1 THEN a.name END) AS albums
        FROM videos v
        JOIN video_locations vl ON vl.video_id = v.id
@@ -115,22 +115,29 @@ export function consolidationReport(db: Database.Database): ConsolidationReport 
   const driveOnly: ConsolidationItem[] = [];
   const googleOnly: ConsolidationItem[] = [];
   const unverified: ConsolidationItem[] = [];
+  const isTemporary = createTempPathClassifier(tempRoots);
   for (const row of rows) {
     const parsed = JSON.parse(row.albums) as (string | null)[];
     const verifiedLocations = (
       JSON.parse(row.verifiedLocations) as ({
         path: string;
         sourceKind: 'folder' | 'takeout';
+        availability: 'online' | 'offline';
       } | null)[]
     ).filter(
-      (value): value is { path: string; sourceKind: 'folder' | 'takeout' } => value !== null,
+      (
+        value,
+      ): value is {
+        path: string;
+        sourceKind: 'folder' | 'takeout';
+        availability: 'online' | 'offline';
+      } => value !== null,
     );
     const hasUnverified = Boolean(row.hasUnverifiedDrive || row.hasUnverifiedTakeout);
     const hasDurable = verifiedLocations.some(
       (location) =>
         location.sourceKind === 'folder' &&
-        !isTempLikePath(location.path) &&
-        ((managed && isPathWithin(location.path, managed.value)) || !isTempLikePath(location.path)),
+        (location.availability === 'offline' || !isTemporary(location.path)),
     );
     const item: ConsolidationItem = {
       videoId: row.id,

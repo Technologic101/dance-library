@@ -286,7 +286,6 @@ export type CopyPlanReason =
   | 'verified-durable-copy'
   | 'identical-destination'
   | 'identical-verified-copy'
-  | 'snapshot-hit'
   | 'verification-unknown'
   | 'source-unavailable';
 export type CopyPlanItem = {
@@ -301,7 +300,7 @@ export type CopyDryRunPlan = {
   candidates: CopyPlanItem[];
   skips: CopyPlanItem[];
   totalBytes: number;
-  freeBytes: number;
+  freeBytes: number | null;
   hasEnoughSpace: boolean;
 };
 

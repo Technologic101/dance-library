@@ -16,10 +16,12 @@ export const migration011: Migration = {
         id TEXT PRIMARY KEY,
         library_id TEXT REFERENCES libraries (id) ON DELETE SET NULL,
         source_path TEXT NOT NULL,
-        imported_at TEXT NOT NULL
+        imported_at TEXT NOT NULL,
+        manifest_hash TEXT NOT NULL DEFAULT ''
       );
       CREATE INDEX takeout_exports_library ON takeout_exports (library_id);
-      CREATE UNIQUE INDEX takeout_exports_source ON takeout_exports (source_path);
+      CREATE UNIQUE INDEX takeout_exports_manifest
+        ON takeout_exports (source_path, manifest_hash);
 
       CREATE TABLE takeout_export_files (
         export_id TEXT NOT NULL REFERENCES takeout_exports (id) ON DELETE CASCADE,

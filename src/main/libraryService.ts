@@ -24,7 +24,7 @@ import { createRepository, type CatalogRepository } from './indexer/repository';
 import { emptyScanSummary, mergeScanSummary, scanLibrary, type ScanDeps } from './indexer/scan';
 import { applyTakeoutMetadata, consolidationReport, takeoutResult } from './takeoutService';
 import { createCopyPlanner, persistTakeoutSnapshot, type PlannerFs } from './copyPlanner';
-import { pathsOverlap } from './pathClassification';
+import { pathsOverlapLexicallyOrPhysically } from './pathClassification';
 
 type ScanListener = (progress: ScanProgress) => void;
 
@@ -207,10 +207,8 @@ export function createLibraryService(
         if (library && library.sourceKind !== 'takeout')
           throw new Error('That folder is already a regular drive library.');
         if (!library) {
-          const managed = db
-            .prepare(`SELECT value FROM app_settings WHERE key = 'managed_library_path'`)
-            .get() as { value: string } | undefined;
-          if (managed && pathsOverlap(resolved, managed.value))
+          const managed = planner.libraryPathForValidation();
+          if (pathsOverlapLexicallyOrPhysically(resolved, managed))
             throw new Error('A Takeout folder cannot overlap the managed library.');
           const rejection = rejectionMessage(repo, resolved);
           if (rejection) throw new Error(rejection);
@@ -226,19 +224,23 @@ export function createLibraryService(
         const metadata = await applyTakeoutMetadataIfOnline(library.id);
         const refreshed = repo.getLibrary(library.id);
         if (refreshed?.availability === 'online' && refreshed.lastError == null)
-          await persistTakeoutSnapshot(
-            db,
-            library.id,
-            resolved,
-            deps.fullHash,
-            refreshed.scanGeneration,
-          );
-        return takeoutResult(library.id, scan, metadata, consolidationReport(db));
+          try {
+            await persistTakeoutSnapshot(
+              db,
+              library.id,
+              resolved,
+              deps.fullHash,
+              refreshed.scanGeneration,
+            );
+          } catch {
+            // Import succeeded; export history is best-effort and must not reverse that result.
+          }
+        return takeoutResult(library.id, scan, metadata, consolidationReport(db, tempRoots));
       });
     },
 
     consolidationReport(): ConsolidationReport {
-      return consolidationReport(db);
+      return consolidationReport(db, tempRoots);
     },
 
     getManagedLibraryPath(): string {

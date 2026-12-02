@@ -5,11 +5,13 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 import type { CopyDryRunPlan, CopyPlanItem, CopyPlanReason } from '../shared/api';
 import {
+  createTempPathClassifier,
   isAncestorOfTempLikeRoot,
   isFilesystemRoot,
   isPathWithin,
   isTempLikePath,
-  pathsOverlap,
+  pathsOverlapLexicallyOrPhysically,
+  realPathWithMissingTail,
 } from './pathClassification';
 
 const SETTING_KEY = 'managed_library_path';
@@ -87,6 +89,7 @@ export function createCopyPlanner(
       { value: string } | undefined;
     const folder = row?.value ?? defaultPath;
     if (!row) {
+      validateLibraryPath(folder, true);
       io.mkdir(folder);
       db.prepare(`INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)`).run(
         SETTING_KEY,
@@ -104,26 +107,13 @@ export function createCopyPlanner(
       folder.length > 4096 ||
       folder.includes('\0') ||
       folder.startsWith('~') ||
-      !path.isAbsolute(folder) ||
-      /^\\\\/.test(folder)
+      /^[/\\]{2}/.test(folder) ||
+      !path.isAbsolute(folder)
     )
       throw new Error('Choose an absolute local library folder.');
     const resolved = path.resolve(folder);
-    if (
-      isFilesystemRoot(resolved) ||
-      resolved === path.resolve(os.homedir()) ||
-      isAncestorOfTempLikeRoot(resolved)
-    )
-      throw new Error('Choose a dedicated library folder, not a filesystem root or home folder.');
-    if (isTempLikePath(resolved, { roots: tempRoots }))
-      throw new Error(
-        'The managed library cannot be in Downloads, Desktop, or a temporary folder.',
-      );
-    const takeouts = db
-      .prepare(`SELECT path FROM libraries WHERE source_kind = 'takeout'`)
-      .all() as { path: string }[];
-    if (takeouts.some((entry) => pathsOverlap(resolved, entry.path)))
-      throw new Error('The managed library cannot overlap a Google Takeout folder.');
+    if (/^[/\\]{2}/.test(resolved)) throw new Error('Choose an absolute local library folder.');
+    validateLibraryPath(resolved);
     if (io.exists(resolved) && !(io.isDirectory?.(resolved) ?? isDirectory(resolved)))
       throw new Error('The managed library path must be a folder.');
     io.mkdir(resolved);
@@ -134,8 +124,30 @@ export function createCopyPlanner(
     return resolved;
   }
 
+  function validateLibraryPath(resolved: string, isDefault = false): void {
+    const physical = realPathWithMissingTail(resolved);
+    if (
+      isFilesystemRoot(resolved) ||
+      (pathsOverlapLexicallyOrPhysically(resolved, os.homedir()) &&
+        (isPathWithin(os.homedir(), resolved) || isPathWithin(os.homedir(), physical))) ||
+      isAncestorOfTempLikeRoot(resolved, tempRoots) ||
+      isAncestorOfTempLikeRoot(physical, tempRoots)
+    )
+      throw new Error('Choose a dedicated library folder, not a filesystem root or home folder.');
+    if (!isDefault && isTempLikePath(resolved, { roots: tempRoots }))
+      throw new Error(
+        'The managed library cannot be in Downloads, Desktop, or a temporary folder.',
+      );
+    const takeouts = db
+      .prepare(`SELECT path FROM libraries WHERE source_kind = 'takeout'`)
+      .all() as { path: string }[];
+    if (takeouts.some((entry) => pathsOverlapLexicallyOrPhysically(resolved, entry.path)))
+      throw new Error('The managed library cannot overlap a Google Takeout folder.');
+  }
+
   async function buildPlan(): Promise<CopyDryRunPlan> {
     const libraryPath = getLibraryPath();
+    const isTemporary = createTempPathClassifier(tempRoots);
     const rows = db
       .prepare(
         `SELECT v.id AS videoId, v.captured_at AS capturedAt, v.captured_at_source AS capturedAtSource, v.size_bytes AS sizeBytes,
@@ -159,11 +171,7 @@ export function createCopyPlanner(
       const first = locations[0]!;
       const verified = locations.filter((item) => item.identityVerified === 1);
       const durable = verified.find(
-        (item) =>
-          item.sourceKind === 'folder' &&
-          !isTempLikePath(item.sourcePath, { roots: tempRoots }) &&
-          (isPathWithin(item.sourcePath, libraryPath) ||
-            !isTempLikePath(item.sourcePath, { roots: tempRoots })),
+        (item) => item.sourceKind === 'folder' && !isTemporary(item.sourcePath),
       );
       const source =
         verified.find((entry) => entry.availability === 'online' && io.isFile(entry.sourcePath)) ??
@@ -209,7 +217,9 @@ export function createCopyPlanner(
       let sourceHash: string | null;
       let planned: { path: string; identical: boolean };
       try {
-        sourceHash = source.fullHash ?? (await io.hashFile(source.sourcePath));
+        // Reading is checked even when a prior scan supplied a full hash.
+        const readableHash = await io.hashFile(source.sourcePath);
+        sourceHash = source.fullHash ?? readableHash;
         planned = await availableDestination(baseDestination, sourceHash, reserved, io);
       } catch {
         skips.push(item(source, baseDestination, sizeBytes, 'source-unavailable'));
@@ -227,18 +237,29 @@ export function createCopyPlanner(
       candidates.push(item(source, planned.path, sizeBytes, reason));
     }
     const totalBytes = candidates.reduce((total, entry) => total + entry.sizeBytes, 0);
-    const freeBytes = await io.freeBytes(libraryPath);
+    let freeBytes: number | null = null;
+    try {
+      freeBytes = await io.freeBytes(libraryPath);
+    } catch {
+      // A saved folder may be on an unplugged volume. Planning remains inspectable.
+    }
     return {
       libraryPath,
       candidates,
       skips,
       totalBytes,
       freeBytes,
-      hasEnoughSpace: totalBytes <= freeBytes,
+      hasEnoughSpace: freeBytes != null && totalBytes < freeBytes,
     };
   }
 
-  return { getLibraryPath, setLibraryPath, buildPlan };
+  function libraryPathForValidation(): string {
+    const row = db.prepare(`SELECT value FROM app_settings WHERE key = ?`).get(SETTING_KEY) as
+      { value: string } | undefined;
+    return row?.value ?? defaultPath;
+  }
+
+  return { getLibraryPath, setLibraryPath, buildPlan, libraryPathForValidation };
 
   function isDirectory(folder: string): boolean {
     try {
@@ -287,21 +308,25 @@ async function availableDestination(
   const parsed = path.parse(requested);
   const numbered = /^(.*) \((\d+)\)$/.exec(parsed.name);
   const stem = numbered?.[1] ?? parsed.name;
-  const firstSuffix = numbered ? Number(numbered[2]) + 1 : 1;
+  const firstSuffix = numbered ? BigInt(numbered[2]!) + 1n : 1n;
   for (let attempt = 0; ; attempt += 1) {
     const candidate =
       attempt === 0
         ? requested
-        : path.join(parsed.dir, `${stem} (${firstSuffix + attempt - 1})${parsed.ext}`);
+        : path.join(parsed.dir, `${stem} (${firstSuffix + BigInt(attempt) - 1n})${parsed.ext}`);
     const reservedHash = reserved.get(reservationKey(candidate));
     if (reservedHash != null) {
-      if (sourceHash != null && reservedHash === sourceHash)
-        return { path: candidate, identical: true };
       continue;
     }
     if (!io.exists(candidate)) return { path: candidate, identical: false };
-    if (io.isFile(candidate) && sourceHash != null && (await io.hashFile(candidate)) === sourceHash)
-      return { path: candidate, identical: true };
+    if (io.isFile(candidate) && sourceHash != null) {
+      try {
+        if ((await io.hashFile(candidate)) === sourceHash)
+          return { path: candidate, identical: true };
+      } catch {
+        // An unreadable destination is occupied, not evidence that the source is unavailable.
+      }
+    }
   }
 }
 
@@ -316,41 +341,59 @@ export async function persistTakeoutSnapshot(
   hashFile: (file: string) => Promise<string> = defaultFs.hashFile,
   scanGeneration?: number,
 ): Promise<string> {
-  const existing = db
-    .prepare(`SELECT id FROM takeout_exports WHERE source_path = ?`)
-    .get(sourcePath) as { id: string } | undefined;
-  const exportId = existing?.id ?? randomUUID();
+  void scanGeneration; // Kept for call-site compatibility; generation is not proof a file was seen.
   const rows = db
     .prepare(
       `SELECT vl.path, vl.filename AS name, COALESCE(v.size_bytes, vl.size_bytes, 0) AS sizeBytes,
        v.full_hash AS fullHash
      FROM video_locations vl JOIN videos v ON v.id = vl.video_id
-     WHERE vl.library_id = ? AND vl.presence = 'present' AND vl.identity_verified = 1
-       AND (? IS NULL OR vl.last_scan_generation = ?)`,
+     WHERE vl.library_id = ? AND vl.presence = 'present' AND vl.identity_verified = 1`,
     )
-    .all(libraryId, scanGeneration ?? null, scanGeneration ?? null) as {
+    .all(libraryId) as {
     path: string;
     name: string;
     sizeBytes: number;
     fullHash: string | null;
   }[];
+  const prior = db
+    .prepare(
+      `SELECT f.source_path AS path, f.name, f.size_bytes AS sizeBytes, f.content_hash AS hash
+       FROM takeout_export_files f JOIN takeout_exports e ON e.id = f.export_id
+       WHERE e.source_path = ? ORDER BY e.imported_at DESC`,
+    )
+    .all(sourcePath) as { path: string; name: string; sizeBytes: number; hash: string }[];
+  const priorByPath = new Map(prior.map((file) => [file.path, file]));
   const files: { path: string; name: string; sizeBytes: number; hash: string }[] = [];
   for (const row of rows) {
     try {
       files.push({ ...row, hash: row.fullHash ?? (await hashFile(row.path)) });
     } catch {
-      /* Snapshotting is best effort. */
+      const old = priorByPath.get(row.path);
+      if (old) files.push(old);
     }
   }
+  files.sort((a, b) => a.path.localeCompare(b.path));
+  const manifestHash = createHash('sha256')
+    .update(files.map((file) => `${file.path}\0${file.hash}\0${file.sizeBytes}`).join('\n'))
+    .digest('hex');
+  const existing = db
+    .prepare(`SELECT id FROM takeout_exports WHERE source_path = ? AND manifest_hash IN (?, '')`)
+    .get(sourcePath, manifestHash) as { id: string } | undefined;
+  const exportId = existing?.id ?? randomUUID();
   db.transaction(() => {
     db.prepare(
-      `INSERT INTO takeout_exports (id, library_id, source_path, imported_at) VALUES (?, ?, ?, ?)
-      ON CONFLICT(source_path) DO UPDATE SET library_id=excluded.library_id, imported_at=excluded.imported_at`,
-    ).run(exportId, libraryId, sourcePath, new Date().toISOString());
-    db.prepare(`DELETE FROM takeout_export_files WHERE export_id = ?`).run(exportId);
+      `UPDATE takeout_exports SET manifest_hash = ? WHERE id = ? AND manifest_hash = ''`,
+    ).run(manifestHash, exportId);
+    db.prepare(
+      `INSERT INTO takeout_exports (id, library_id, source_path, imported_at, manifest_hash) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(source_path, manifest_hash) DO UPDATE SET
+         library_id=excluded.library_id, imported_at=excluded.imported_at`,
+    ).run(exportId, libraryId, sourcePath, new Date().toISOString(), manifestHash);
     const insert = db.prepare(
       `INSERT INTO takeout_export_files (export_id, content_hash, size_bytes, name, source_path)
-       VALUES (?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(export_id, source_path) DO UPDATE SET content_hash=excluded.content_hash,
+         size_bytes=excluded.size_bytes, name=excluded.name`,
     );
     for (const file of files) insert.run(exportId, file.hash, file.sizeBytes, file.name, file.path);
   })();

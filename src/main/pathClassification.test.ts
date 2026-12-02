@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -21,6 +22,8 @@ describe('path classification', () => {
 
   it('keeps Linux containment case-sensitive', () => {
     expect(isPathWithin('/data/library/file.mp4', '/data/Library', 'linux')).toBe(false);
+    expect(isPathWithin('/users/me/file.mp4', '/Users/Me', 'darwin')).toBe(true);
+    expect(isPathWithin('C:\\Users\\ME\\file.mp4', 'c:\\users\\me', 'win32')).toBe(true);
   });
 
   it('follows a durable-looking symlink into a temporary root', () => {
@@ -33,4 +36,3 @@ describe('path classification', () => {
     }
   });
 });
-import fs from 'node:fs';

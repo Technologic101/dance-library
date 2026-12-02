@@ -7,13 +7,16 @@ export type PathClassificationOptions = {
   roots?: readonly (string | undefined)[];
   realpath?: (value: string) => string;
 };
-function flavor(value: string) {
-  return /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith('\\\\') ? path.win32 : path;
+function flavor(value: string, platform: NodeJS.Platform = process.platform) {
+  return /^[a-zA-Z]:[\\/]/.test(value) || /^[/\\]{2}/.test(value) || platform === 'win32'
+    ? path.win32
+    : path.posix;
 }
 function normalized(candidate: string, platform = process.platform): string {
-  const p = flavor(candidate);
+  const p = flavor(candidate, platform);
   let value = p.resolve(candidate).replaceAll('\\', '/').replace(/\/$/, '');
-  if (platform === 'win32' || p === path.win32) value = value.toLowerCase();
+  value = value.normalize('NFC');
+  if (platform === 'win32' || platform === 'darwin') value = value.toLowerCase();
   return value;
 }
 function within(candidate: string, root: string, platform = process.platform): boolean {
@@ -73,6 +76,35 @@ export function isTempLikePath(
     candidate.replaceAll('\\', '/').toLowerCase(),
   );
 }
+
+/** Resolves roots and containing directories at most once during a catalog-sized run. */
+export function createTempPathClassifier(
+  roots: readonly string[] = [],
+  options: Omit<PathClassificationOptions, 'roots'> = {},
+): (candidate: string) => boolean {
+  const realpathCache = new Map<string, string>();
+  const cachedRealpath = (value: string) => {
+    const cached = realpathCache.get(value);
+    if (cached != null) return cached;
+    const resolved = realPathWithMissingTail(value, options.realpath);
+    realpathCache.set(value, resolved);
+    return resolved;
+  };
+  for (const root of roots) cachedRealpath(root);
+  const directoryCache = new Map<string, boolean>();
+  return (candidate) => {
+    const directory = path.dirname(candidate);
+    const cached = directoryCache.get(directory);
+    if (cached != null) return cached;
+    const result = isTempLikePath(directory, {
+      ...options,
+      roots,
+      realpath: cachedRealpath,
+    });
+    directoryCache.set(directory, result);
+    return result;
+  };
+}
 export function isPathWithin(
   candidate: string,
   root: string,
@@ -82,6 +114,15 @@ export function isPathWithin(
 }
 export function pathsOverlap(a: string, b: string, platform = process.platform): boolean {
   return within(a, b, platform) || within(b, a, platform);
+}
+export function pathsOverlapLexicallyOrPhysically(
+  a: string,
+  b: string,
+  options: Pick<PathClassificationOptions, 'platform' | 'realpath'> = {},
+): boolean {
+  const aForms = [a, realPathWithMissingTail(a, options.realpath)];
+  const bForms = [b, realPathWithMissingTail(b, options.realpath)];
+  return aForms.some((left) => bForms.some((right) => pathsOverlap(left, right, options.platform)));
 }
 export function isFilesystemRoot(candidate: string): boolean {
   const p = flavor(candidate),

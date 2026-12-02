@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { openCatalog } from './db/catalog';
 import { createCopyPlanner, persistTakeoutSnapshot, type PlannerFs } from './copyPlanner';
 import { IpcChannels } from '../shared/api';
+import { consolidationReport } from './takeoutService';
 
 const roots: string[] = [];
 const databases: Database.Database[] = [];
@@ -115,6 +116,23 @@ describe('copy dry-run planner', () => {
     expect(fs.statSync(google.file).mtimeMs).toBe(before.mtime);
   });
 
+  it('agrees with the report for a relocated temporary root', async () => {
+    const { root, db, io } = setup();
+    addVideo(db, root, { id: 'relocated', kind: 'folder' });
+    const relocated = path.join(path.parse(root).root, 'Relocated Downloads', 'relocated.mp4');
+    db.prepare(`UPDATE video_locations SET path = ? WHERE video_id = 'relocated'`).run(relocated);
+    const planner = createCopyPlanner(
+      db,
+      root,
+      { ...io, isFile: () => true, hashFile: async () => 'readable' },
+      [path.dirname(relocated)],
+    );
+    expect((await planner.buildPlan()).candidates[0]?.reason).toBe('temp-only');
+    expect(consolidationReport(db, [path.dirname(relocated)]).driveOnly[0]?.wouldNeedCopying).toBe(
+      true,
+    );
+  });
+
   it('skips a verified durable copy and excludes unknown verification', async () => {
     const { root, db, planner } = setup();
     addVideo(db, root, { id: 'durable', kind: 'folder' });
@@ -194,13 +212,60 @@ describe('copy dry-run planner', () => {
   });
 
   it('skips offline and unreadable sources without counting their bytes', async () => {
-    const { root, db, planner } = setup();
+    const { root, db, io, planner } = setup();
     const source = addVideo(db, root, { id: 'offline', content: 'bytes' });
     db.prepare(`UPDATE libraries SET availability = 'offline' WHERE id = ?`).run(source.libraryId);
     const plan = await planner.buildPlan();
     expect(plan.candidates).toHaveLength(0);
     expect(plan.skips[0]?.reason).toBe('source-unavailable');
     expect(plan.totalBytes).toBe(0);
+
+    db.prepare(`UPDATE libraries SET availability = 'online' WHERE id = ?`).run(source.libraryId);
+    const unreadable = createCopyPlanner(db, root, {
+      ...io,
+      hashFile: async () => Promise.reject(new Error('EACCES')),
+    });
+    expect((await unreadable.buildPlan()).skips[0]?.reason).toBe('source-unavailable');
+  });
+
+  it('returns an unavailable-space plan when a saved managed folder is missing', async () => {
+    const { root, db, io } = setup();
+    addVideo(db, root, { id: 'candidate' });
+    db.prepare(
+      `INSERT INTO app_settings(key,value,updated_at) VALUES('managed_library_path', ?, 'now')`,
+    ).run(path.join(root, 'missing-volume'));
+    const planner = createCopyPlanner(db, root, {
+      ...io,
+      freeBytes: async () => Promise.reject(new Error('ENOENT')),
+    });
+    await expect(planner.buildPlan()).resolves.toMatchObject({
+      freeBytes: null,
+      hasEnoughSpace: false,
+    });
+    expect(fs.existsSync(path.join(root, 'missing-volume'))).toBe(false);
+  });
+
+  it('treats an unreadable occupied destination as a collision and uses a suffix', async () => {
+    const { root, db, io } = setup();
+    const source = addVideo(db, root, { id: 'locked', name: 'locked.mp4' });
+    const library = path.join(root, 'managed');
+    fs.mkdirSync(path.join(library, 'Takeout imports', '2024'), { recursive: true });
+    const occupied = path.join(library, 'Takeout imports', '2024', 'locked.mp4');
+    fs.writeFileSync(occupied, 'occupied');
+    db.prepare(
+      `INSERT INTO app_settings(key,value,updated_at) VALUES('managed_library_path', ?, 'now')`,
+    ).run(library);
+    const planner = createCopyPlanner(db, root, {
+      ...io,
+      hashFile: async (file) => {
+        if (file === occupied) throw new Error('EACCES');
+        return io.hashFile(file);
+      },
+    });
+    expect((await planner.buildPlan()).candidates[0]?.plannedDestination).toBe(
+      path.join(path.dirname(occupied), 'locked (1).mp4'),
+    );
+    expect(fs.readFileSync(source.file, 'utf8')).toBe('locked');
   });
 
   it('persists the default path and rejects a temp-like chosen folder', () => {
@@ -221,10 +286,24 @@ describe('copy dry-run planner', () => {
     expect(() => planner.setLibraryPath('relative/library')).toThrow(/absolute local/);
     expect(() => planner.setLibraryPath('~/library')).toThrow(/absolute local/);
     expect(() => planner.setLibraryPath('\\\\server\\share')).toThrow(/absolute local/);
+    expect(() => planner.setLibraryPath('//server/share/library')).toThrow(/absolute local/);
     db.prepare(
       `INSERT INTO libraries (id,path,label,source_kind,created_at,updated_at) VALUES ('take','/Volumes/Takeout','t','takeout','now','now')`,
     ).run();
     expect(() => planner.setLibraryPath('/Volumes/Takeout/Managed')).toThrow(/overlap/);
+  });
+
+  it('rejects a managed path whose symlinked parent resolves into a Takeout', () => {
+    const { root, db, planner } = setup();
+    const takeout = path.join(root, 'takeout');
+    const link = path.join(root, 'library-link');
+    fs.mkdirSync(takeout);
+    fs.symlinkSync(takeout, link, 'dir');
+    db.prepare(
+      `INSERT INTO libraries (id,path,label,source_kind,created_at,updated_at) VALUES ('take',?,'t','takeout','now','now')`,
+    ).run(takeout);
+    expect(() => planner.setLibraryPath(path.join(link, 'Managed'))).toThrow(/overlap|temporary/);
+    expect(fs.existsSync(path.join(takeout, 'Managed'))).toBe(false);
   });
 
   it('reuses snapshots and preserves them after removing the Takeout library', async () => {

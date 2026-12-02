@@ -241,6 +241,9 @@ describe('Google Photos Takeout import and consolidation', () => {
     expect(db.prepare(`SELECT COUNT(*) AS count FROM takeout_location_albums`).get()).toEqual({
       count: 3,
     });
+    expect(db.prepare(`SELECT COUNT(*) AS count FROM takeout_export_files`).get()).toEqual({
+      count: 3,
+    });
   });
 
   it('falls back to file mtime without depending on the local time zone', async () => {
