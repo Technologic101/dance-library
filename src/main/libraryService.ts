@@ -23,6 +23,8 @@ import { createScanDeps } from './indexer/fsDeps';
 import { createRepository, type CatalogRepository } from './indexer/repository';
 import { emptyScanSummary, mergeScanSummary, scanLibrary, type ScanDeps } from './indexer/scan';
 import { applyTakeoutMetadata, consolidationReport, takeoutResult } from './takeoutService';
+import { createCopyPlanner, persistTakeoutSnapshot, type PlannerFs } from './copyPlanner';
+import { pathsOverlapLexicallyOrPhysically } from './pathClassification';
 
 type ScanListener = (progress: ScanProgress) => void;
 
@@ -35,9 +37,13 @@ export function createLibraryService(
   db: Database.Database,
   thumbsDir: string,
   deps: ScanDeps = createScanDeps(thumbsDir),
+  userDataPath: string = path.dirname(thumbsDir),
+  plannerFs?: PlannerFs,
+  tempRoots: readonly string[] = [],
 ) {
   const repo = createRepository(db);
   const editor = createCatalogEditor(db);
+  const planner = createCopyPlanner(db, userDataPath, plannerFs, tempRoots);
   let gate: Promise<void> = Promise.resolve();
 
   function enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -201,6 +207,9 @@ export function createLibraryService(
         if (library && library.sourceKind !== 'takeout')
           throw new Error('That folder is already a regular drive library.');
         if (!library) {
+          const managed = planner.libraryPathForValidation();
+          if (pathsOverlapLexicallyOrPhysically(resolved, managed))
+            throw new Error('A Takeout folder cannot overlap the managed library.');
           const rejection = rejectionMessage(repo, resolved);
           if (rejection) throw new Error(rejection);
           library = repo.insertLibrary({
@@ -213,12 +222,38 @@ export function createLibraryService(
         }
         const scan = await scanLibrary(db, library.id, deps, { thumbsDir, onProgress });
         const metadata = await applyTakeoutMetadataIfOnline(library.id);
-        return takeoutResult(library.id, scan, metadata, consolidationReport(db));
+        const refreshed = repo.getLibrary(library.id);
+        if (refreshed?.availability === 'online' && refreshed.lastError == null)
+          try {
+            await persistTakeoutSnapshot(
+              db,
+              library.id,
+              resolved,
+              deps.fullHash,
+              refreshed.scanGeneration,
+            );
+          } catch (error) {
+            // Import succeeded; export history is best-effort and must not reverse that result.
+            console.warn('Could not persist Takeout snapshot:', error);
+          }
+        return takeoutResult(library.id, scan, metadata, consolidationReport(db, tempRoots));
       });
     },
 
     consolidationReport(): ConsolidationReport {
-      return consolidationReport(db);
+      return consolidationReport(db, tempRoots);
+    },
+
+    getManagedLibraryPath(): string {
+      return planner.getLibraryPath();
+    },
+
+    setManagedLibraryPath(folder: string): string {
+      return planner.setLibraryPath(folder);
+    },
+
+    buildCopyDryRunPlan() {
+      return enqueue(() => planner.buildPlan());
     },
 
     scanAll(onProgress?: ScanListener): Promise<ScanSummary> {

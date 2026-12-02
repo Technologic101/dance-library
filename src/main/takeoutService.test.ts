@@ -110,6 +110,12 @@ describe('Google Photos Takeout import and consolidation', () => {
        WHERE filename IN ('shared.mp4', 'unknown.mp4') AND library_id IN
          (SELECT id FROM libraries WHERE source_kind = 'takeout')`,
     ).run();
+    // Model a verified durable drive without writing outside the test temp directory.
+    db.prepare(
+      `UPDATE video_locations SET path = '/Volumes/Dance Archive/shared.mp4'
+       WHERE filename = 'shared.mp4' AND library_id IN
+         (SELECT id FROM libraries WHERE source_kind = 'folder')`,
+    ).run();
 
     const report = service.consolidationReport();
     expect(report.driveOnly[0]).toMatchObject({
@@ -147,7 +153,7 @@ describe('Google Photos Takeout import and consolidation', () => {
     });
   });
 
-  it('keeps a Google-only copy need known when only a Takeout sibling is unverified', async () => {
+  it('keeps a Google-only copy need unknown when a Takeout sibling is unverified', async () => {
     const root = fixture();
     const takeout = path.join(root, 'takeout');
     write(path.join(takeout, 'known.mp4'), 'known');
@@ -167,7 +173,7 @@ describe('Google Photos Takeout import and consolidation', () => {
 
     expect(service.consolidationReport().googleOnly[0]).toMatchObject({
       title: 'known.mp4',
-      wouldNeedCopying: true,
+      wouldNeedCopying: null,
       hasUnverifiedCopies: true,
       unverifiedSources: ['takeout'],
     });
@@ -214,7 +220,8 @@ describe('Google Photos Takeout import and consolidation', () => {
     });
     expect(first.report.both[0]?.title).toBe('shared.mp4');
     expect(first.report.googleOnly.every((item) => item.wouldNeedCopying)).toBe(true);
-    expect(first.report.driveOnly.every((item) => !item.wouldNeedCopying)).toBe(true);
+    // Test fixtures live under the OS temp directory, so the drive-only file is not durable.
+    expect(first.report.driveOnly.every((item) => item.wouldNeedCopying)).toBe(true);
     expect(first.report.googleOnly.map((item) => item.albumNames)).toEqual([
       ['Friday Zouk Classes'],
       ['Friday Zouk Classes'],
@@ -234,6 +241,65 @@ describe('Google Photos Takeout import and consolidation', () => {
     expect(db.prepare(`SELECT COUNT(*) AS count FROM takeout_location_albums`).get()).toEqual({
       count: 3,
     });
+    expect(db.prepare(`SELECT COUNT(*) AS count FROM takeout_export_files`).get()).toEqual({
+      count: 3,
+    });
+  });
+
+  it('keeps the first snapshot files when a changed Takeout creates a second export', async () => {
+    const root = fixture();
+    const takeout = path.join(root, 'takeout');
+    const video = path.join(takeout, 'clip.mp4');
+    write(video, 'first version');
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const service = createLibraryService(db, path.join(root, 'thumbs'), deps());
+    await service.importTakeout(takeout);
+
+    write(path.join(takeout, 'added.mp4'), 'changed export');
+    await service.importTakeout(takeout);
+
+    expect(db.prepare(`SELECT COUNT(*) AS count FROM takeout_exports`).get()).toEqual({ count: 2 });
+    expect(db.prepare(`SELECT COUNT(*) AS count FROM takeout_export_files`).get()).toEqual({
+      count: 3,
+    });
+  });
+
+  it('returns a successful import when snapshot persistence fails', async () => {
+    const root = fixture();
+    const takeout = path.join(root, 'takeout');
+    write(path.join(takeout, 'clip.mp4'), 'clip');
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    db.exec(`
+      CREATE TRIGGER fail_snapshot BEFORE INSERT ON takeout_exports
+      BEGIN SELECT RAISE(ABORT, 'snapshot failed'); END
+    `);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const result = await createLibraryService(db, path.join(root, 'thumbs'), deps()).importTakeout(
+      takeout,
+    );
+
+    expect(result.scan).toMatchObject({ discovered: 1, added: 1, errors: 0 });
+    expect(warning).toHaveBeenCalledWith('Could not persist Takeout snapshot:', expect.any(Error));
+  });
+
+  it('rejects a Takeout nested below the managed library', async () => {
+    const root = fixture();
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const service = createLibraryService(
+      db,
+      path.join(root, 'thumbs'),
+      deps(),
+      path.join(root, 'app-data'),
+    );
+    const managed = service.getManagedLibraryPath();
+    const takeout = path.join(managed, 'nested-takeout');
+    write(path.join(takeout, 'clip.mp4'), 'clip');
+
+    await expect(service.importTakeout(takeout)).rejects.toThrow(/overlap/);
+    expect(db.prepare(`SELECT COUNT(*) AS count FROM libraries`).get()).toEqual({ count: 0 });
   });
 
   it('falls back to file mtime without depending on the local time zone', async () => {
