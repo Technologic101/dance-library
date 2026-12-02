@@ -246,6 +246,62 @@ describe('Google Photos Takeout import and consolidation', () => {
     });
   });
 
+  it('keeps the first snapshot files when a changed Takeout creates a second export', async () => {
+    const root = fixture();
+    const takeout = path.join(root, 'takeout');
+    const video = path.join(takeout, 'clip.mp4');
+    write(video, 'first version');
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const service = createLibraryService(db, path.join(root, 'thumbs'), deps());
+    await service.importTakeout(takeout);
+
+    write(path.join(takeout, 'added.mp4'), 'changed export');
+    await service.importTakeout(takeout);
+
+    expect(db.prepare(`SELECT COUNT(*) AS count FROM takeout_exports`).get()).toEqual({ count: 2 });
+    expect(db.prepare(`SELECT COUNT(*) AS count FROM takeout_export_files`).get()).toEqual({
+      count: 3,
+    });
+  });
+
+  it('returns a successful import when snapshot persistence fails', async () => {
+    const root = fixture();
+    const takeout = path.join(root, 'takeout');
+    write(path.join(takeout, 'clip.mp4'), 'clip');
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    db.exec(`
+      CREATE TRIGGER fail_snapshot BEFORE INSERT ON takeout_exports
+      BEGIN SELECT RAISE(ABORT, 'snapshot failed'); END
+    `);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const result = await createLibraryService(db, path.join(root, 'thumbs'), deps()).importTakeout(
+      takeout,
+    );
+
+    expect(result.scan).toMatchObject({ discovered: 1, added: 1, errors: 0 });
+    expect(warning).toHaveBeenCalledWith('Could not persist Takeout snapshot:', expect.any(Error));
+  });
+
+  it('rejects a Takeout nested below the managed library', async () => {
+    const root = fixture();
+    const db = openCatalog(path.join(root, 'catalog.sqlite'));
+    databases.push(db);
+    const service = createLibraryService(
+      db,
+      path.join(root, 'thumbs'),
+      deps(),
+      path.join(root, 'app-data'),
+    );
+    const managed = service.getManagedLibraryPath();
+    const takeout = path.join(managed, 'nested-takeout');
+    write(path.join(takeout, 'clip.mp4'), 'clip');
+
+    await expect(service.importTakeout(takeout)).rejects.toThrow(/overlap/);
+    expect(db.prepare(`SELECT COUNT(*) AS count FROM libraries`).get()).toEqual({ count: 0 });
+  });
+
   it('falls back to file mtime without depending on the local time zone', async () => {
     const root = fixture();
     const takeout = path.join(root, 'takeout');

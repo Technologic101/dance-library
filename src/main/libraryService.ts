@@ -232,8 +232,9 @@ export function createLibraryService(
               deps.fullHash,
               refreshed.scanGeneration,
             );
-          } catch {
+          } catch (error) {
             // Import succeeded; export history is best-effort and must not reverse that result.
+            console.warn('Could not persist Takeout snapshot:', error);
           }
         return takeoutResult(library.id, scan, metadata, consolidationReport(db, tempRoots));
       });

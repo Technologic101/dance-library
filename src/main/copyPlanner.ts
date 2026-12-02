@@ -23,6 +23,7 @@ export type PlannerFs = {
   mkdir: (folder: string) => void;
   freeBytes: (folder: string) => Promise<number>;
   hashFile: (file: string) => Promise<string>;
+  readable?: (file: string) => Promise<string | void>;
   isDirectory?: (folder: string) => boolean;
   size?: (file: string) => number;
 };
@@ -48,6 +49,14 @@ const defaultFs: PlannerFs = {
     const stream = fs.createReadStream(file);
     for await (const chunk of stream) hash.update(chunk as Buffer);
     return hash.digest('hex');
+  },
+  async readable(file) {
+    const handle = await fs.promises.open(file, 'r');
+    try {
+      await handle.read(Buffer.alloc(1), 0, 1, 0);
+    } finally {
+      await handle.close();
+    }
   },
   isDirectory(folder) {
     try {
@@ -214,22 +223,36 @@ export function createCopyPlanner(
         skips.push(item(source, baseDestination, sizeBytes, 'source-unavailable'));
         continue;
       }
-      let sourceHash: string | null;
+      let sourceHash: string;
       let planned: { path: string; identical: boolean };
       try {
-        // Reading is checked even when a prior scan supplied a full hash.
-        const readableHash = await io.hashFile(source.sourcePath);
-        sourceHash = source.fullHash ?? readableHash;
+        if (source.fullHash != null) {
+          const currentHash = await (io.readable ?? defaultFs.readable!)(source.sourcePath);
+          if (currentHash != null && currentHash !== source.fullHash) {
+            skips.push(item(source, baseDestination, sizeBytes, 'verification-unknown'));
+            continue;
+          }
+          sourceHash = source.fullHash;
+        } else {
+          sourceHash = await io.hashFile(source.sourcePath);
+        }
         planned = await availableDestination(baseDestination, sourceHash, reserved, io);
       } catch {
-        skips.push(item(source, baseDestination, sizeBytes, 'source-unavailable'));
+        skips.push(
+          item(
+            source,
+            baseDestination,
+            sizeBytes,
+            source.fullHash == null ? 'verification-unknown' : 'source-unavailable',
+          ),
+        );
         continue;
       }
       if (planned.identical) {
         skips.push(item(source, planned.path, sizeBytes, 'identical-destination'));
         continue;
       }
-      reserved.set(reservationKey(planned.path), sourceHash ?? source.videoId);
+      reserved.set(reservationKey(planned.path), sourceHash);
       const reason: CopyPlanReason =
         source.sourceKind === 'takeout' && !locations.some((x) => x.sourceKind === 'folder')
           ? 'google-only'
@@ -362,7 +385,8 @@ export async function persistTakeoutSnapshot(
        WHERE e.source_path = ? ORDER BY e.imported_at DESC`,
     )
     .all(sourcePath) as { path: string; name: string; sizeBytes: number; hash: string }[];
-  const priorByPath = new Map(prior.map((file) => [file.path, file]));
+  const priorByPath = new Map<string, (typeof prior)[number]>();
+  for (const file of prior) if (!priorByPath.has(file.path)) priorByPath.set(file.path, file);
   const files: { path: string; name: string; sizeBytes: number; hash: string }[] = [];
   for (const row of rows) {
     try {
@@ -372,18 +396,15 @@ export async function persistTakeoutSnapshot(
       if (old) files.push(old);
     }
   }
-  files.sort((a, b) => a.path.localeCompare(b.path));
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const manifestHash = createHash('sha256')
     .update(files.map((file) => `${file.path}\0${file.hash}\0${file.sizeBytes}`).join('\n'))
     .digest('hex');
   const existing = db
-    .prepare(`SELECT id FROM takeout_exports WHERE source_path = ? AND manifest_hash IN (?, '')`)
+    .prepare(`SELECT id FROM takeout_exports WHERE source_path = ? AND manifest_hash = ?`)
     .get(sourcePath, manifestHash) as { id: string } | undefined;
   const exportId = existing?.id ?? randomUUID();
   db.transaction(() => {
-    db.prepare(
-      `UPDATE takeout_exports SET manifest_hash = ? WHERE id = ? AND manifest_hash = ''`,
-    ).run(manifestHash, exportId);
     db.prepare(
       `INSERT INTO takeout_exports (id, library_id, source_path, imported_at, manifest_hash) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(source_path, manifest_hash) DO UPDATE SET

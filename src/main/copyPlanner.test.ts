@@ -124,13 +124,41 @@ describe('copy dry-run planner', () => {
     const planner = createCopyPlanner(
       db,
       root,
-      { ...io, isFile: () => true, hashFile: async () => 'readable' },
+      { ...io, isFile: () => true, readable: async () => undefined },
       [path.dirname(relocated)],
     );
     expect((await planner.buildPlan()).candidates[0]?.reason).toBe('temp-only');
     expect(consolidationReport(db, [path.dirname(relocated)]).driveOnly[0]?.wouldNeedCopying).toBe(
       true,
     );
+  });
+
+  it('agrees with the report for an offline drive under a relocated temporary root', async () => {
+    const { root, db, io } = setup();
+    const drive = addVideo(db, root, { id: 'offline-relocated', kind: 'folder' });
+    const relocated = path.join(path.parse(root).root, 'Relocated Downloads', 'offline.mp4');
+    db.prepare(`UPDATE video_locations SET path = ? WHERE video_id = ?`).run(
+      relocated,
+      'offline-relocated',
+    );
+    db.prepare(`UPDATE libraries SET availability = 'offline' WHERE id = ?`).run(drive.libraryId);
+    db.prepare(
+      `INSERT INTO libraries (id,path,label,source_kind,created_at,updated_at)
+       VALUES ('online-takeout', ?, 'takeout', 'takeout', 'now', 'now')`,
+    ).run(path.join(root, 'Takeout-online'));
+    const online = path.join(root, 'Takeout-online', 'offline.mp4');
+    fs.mkdirSync(path.dirname(online), { recursive: true });
+    fs.writeFileSync(online, 'offline-relocated');
+    db.prepare(
+      `INSERT INTO video_locations
+       (id,video_id,library_id,path,path_key,filename,size_bytes,presence,identity_verified,source_kind,created_at,updated_at)
+       VALUES ('online-location','offline-relocated','online-takeout',?,?,?,?,'present',1,'takeout','now','now')`,
+    ).run(online, online.toLowerCase(), 'offline.mp4', fs.statSync(online).size);
+    const tempRoots = [path.dirname(relocated)];
+    const planner = createCopyPlanner(db, root, io, tempRoots);
+
+    expect((await planner.buildPlan()).candidates[0]?.reason).toBe('temp-only');
+    expect(consolidationReport(db, tempRoots).both[0]?.wouldNeedCopying).toBe(true);
   });
 
   it('skips a verified durable copy and excludes unknown verification', async () => {
@@ -223,9 +251,30 @@ describe('copy dry-run planner', () => {
     db.prepare(`UPDATE libraries SET availability = 'online' WHERE id = ?`).run(source.libraryId);
     const unreadable = createCopyPlanner(db, root, {
       ...io,
-      hashFile: async () => Promise.reject(new Error('EACCES')),
+      readable: async () => Promise.reject(new Error('EACCES')),
     });
     expect((await unreadable.buildPlan()).skips[0]?.reason).toBe('source-unavailable');
+  });
+
+  it('does not fully hash a stored-hash source and skips a changed readable source', async () => {
+    const { root, db, io } = setup();
+    const source = addVideo(db, root, { id: 'stored', content: 'stored bytes' });
+    let fullHashCalls = 0;
+    const planner = createCopyPlanner(db, root, {
+      ...io,
+      hashFile: async () => {
+        fullHashCalls += 1;
+        throw new Error('stored source must not be fully hashed');
+      },
+    });
+    expect((await planner.buildPlan()).candidates).toHaveLength(1);
+    expect(fullHashCalls).toBe(0);
+
+    const changed = createCopyPlanner(db, root, {
+      ...io,
+      readable: async (file) => (file === source.file ? 'different-hash' : undefined),
+    });
+    expect((await changed.buildPlan()).skips[0]?.reason).toBe('verification-unknown');
   });
 
   it('returns an unavailable-space plan when a saved managed folder is missing', async () => {
@@ -291,6 +340,8 @@ describe('copy dry-run planner', () => {
       `INSERT INTO libraries (id,path,label,source_kind,created_at,updated_at) VALUES ('take','/Volumes/Takeout','t','takeout','now','now')`,
     ).run();
     expect(() => planner.setLibraryPath('/Volumes/Takeout/Managed')).toThrow(/overlap/);
+    expect(() => planner.setLibraryPath('/volumes/takeout/managed')).toThrow(/overlap/);
+    expect(() => planner.setLibraryPath('/Volumes')).toThrow(/overlap/);
   });
 
   it('rejects a managed path whose symlinked parent resolves into a Takeout', () => {

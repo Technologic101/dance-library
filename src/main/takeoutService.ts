@@ -135,9 +135,7 @@ export function consolidationReport(
     );
     const hasUnverified = Boolean(row.hasUnverifiedDrive || row.hasUnverifiedTakeout);
     const hasDurable = verifiedLocations.some(
-      (location) =>
-        location.sourceKind === 'folder' &&
-        (location.availability === 'offline' || !isTemporary(location.path)),
+      (location) => location.sourceKind === 'folder' && !isTemporary(location.path),
     );
     const item: ConsolidationItem = {
       videoId: row.id,
