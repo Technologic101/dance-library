@@ -3,8 +3,7 @@ import path from 'node:path';
 import type Database from 'better-sqlite3';
 import type { ExportFormat, ExportResult } from '../shared/api';
 import { pathKey } from './indexer/paths';
-
-const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.m4v', '.mkv', '.avi', '.webm', '.hevc']);
+import { VIDEO_EXTENSIONS } from './indexer/walk';
 const CSV_DELIMITER = '; ';
 
 type Writer = (destination: string, contents: string) => Promise<void>;
@@ -29,6 +28,7 @@ type VideoRow = {
   videoCodec: string | null;
   capturedAt: string | null;
   capturedAtSource: string | null;
+  excludedAt: string | null;
   presence: 'present' | 'missing';
   instructors: string[];
   tags: string[];
@@ -46,6 +46,9 @@ export type CatalogExportDocument = {
     path: string;
     filename: string;
     presence: string;
+    sourceKind: string;
+    identityVerified: boolean;
+    albums: string[];
   }>;
   lessonDemoLinks: Array<{ lessonVideoId: string; demoVideoId: string }>;
   bookmarks: Array<{
@@ -64,7 +67,13 @@ export type CatalogExportDocument = {
     loopEndSeconds: number | null;
     speed: number | null;
   }>;
-  libraryFolders: Array<{ id: string; label: string; path: string; availability: string }>;
+  libraryFolders: Array<{
+    id: string;
+    label: string;
+    path: string;
+    availability: string;
+    sourceKind: string;
+  }>;
 };
 
 type RawVideo = Omit<VideoRow, 'favorite' | 'excluded' | 'presence' | 'instructors' | 'tags'> & {
@@ -84,7 +93,7 @@ export function buildCatalogExport(
         v.video_type AS videoType,s.name AS style,v.level,v.event_name AS eventName,
         v.event_date AS eventDate,v.rating,v.favorite,v.notes,v.excluded,v.duration_ms AS durationMs,
         v.width,v.height,v.size_bytes AS sizeBytes,v.video_codec AS videoCodec,
-        v.captured_at AS capturedAt,v.captured_at_source AS capturedAtSource,
+        v.captured_at AS capturedAt,v.captured_at_source AS capturedAtSource,v.excluded_at AS excludedAt,
         CASE WHEN EXISTS(SELECT 1 FROM video_locations vl WHERE vl.video_id=v.id AND vl.presence='present') THEN 'present' ELSE 'missing' END AS presence
        FROM videos v LEFT JOIN styles s ON s.id=v.style_id ORDER BY displayTitle COLLATE NOCASE,v.id`,
     )
@@ -111,13 +120,31 @@ export function buildCatalogExport(
     formatVersion: 1,
     exportedAt: exportedAt.toISOString(),
     videos,
-    locations: db
-      .prepare(
-        `SELECT vl.id,vl.video_id AS videoId,vl.library_id AS libraryId,l.label AS libraryLabel,
-          vl.path,vl.filename,vl.presence FROM video_locations vl JOIN libraries l ON l.id=vl.library_id
-          ORDER BY vl.video_id,l.label COLLATE NOCASE,vl.path`,
-      )
-      .all() as CatalogExportDocument['locations'],
+    locations: (() => {
+      const rows = db
+        .prepare(
+          `SELECT vl.id,vl.video_id AS videoId,vl.library_id AS libraryId,l.label AS libraryLabel,
+            vl.path,vl.filename,vl.presence,vl.source_kind AS sourceKind,
+            vl.identity_verified AS identityVerified
+           FROM video_locations vl JOIN libraries l ON l.id=vl.library_id
+           ORDER BY vl.video_id,l.label COLLATE NOCASE,vl.path`,
+        )
+        .all() as Array<Omit<CatalogExportDocument['locations'][number], 'albums'>>;
+      const albums = db
+        .prepare(
+          `SELECT location_id AS locationId,name FROM takeout_location_albums ORDER BY name COLLATE NOCASE,name`,
+        )
+        .all() as Array<{ locationId: string; name: string }>;
+      const byLocation = new Map<string, string[]>();
+      for (const album of albums) {
+        byLocation.set(album.locationId, [...(byLocation.get(album.locationId) ?? []), album.name]);
+      }
+      return rows.map((row) => ({
+        ...row,
+        identityVerified: Boolean(row.identityVerified),
+        albums: byLocation.get(row.id) ?? [],
+      }));
+    })(),
     lessonDemoLinks: db
       .prepare(
         `SELECT video_id AS lessonVideoId,other_video_id AS demoVideoId FROM video_links
@@ -141,14 +168,18 @@ export function buildCatalogExport(
       )
       .all() as CatalogExportDocument['playlistEntries'],
     libraryFolders: db
-      .prepare(`SELECT id,label,path,availability FROM libraries ORDER BY label COLLATE NOCASE,id`)
+      .prepare(
+        `SELECT id,label,path,availability,source_kind AS sourceKind
+         FROM libraries ORDER BY label COLLATE NOCASE,id`,
+      )
       .all() as CatalogExportDocument['libraryFolders'],
   };
 }
 
 function csvCell(value: unknown): string {
   const text = value == null ? '' : String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  const safeText = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  return /[",\r\n]/.test(safeText) ? `"${safeText.replaceAll('"', '""')}"` : safeText;
 }
 
 export function catalogCsv(document: CatalogExportDocument): string {
@@ -175,13 +206,14 @@ export function catalogCsv(document: CatalogExportDocument): string {
     'captured_at_source',
     'presence',
     'locations',
+    'albums',
     'linked_videos',
   ];
   const locations = new Map<string, string[]>();
   for (const location of document.locations) {
     const values = locations.get(location.videoId) ?? [];
     values.push(
-      `${location.libraryLabel} | ${location.path} | ${location.filename} | ${location.presence}`,
+      `${location.libraryLabel} | ${location.path} | ${location.filename} | ${location.presence} | ${location.sourceKind} | ${location.identityVerified}`,
     );
     locations.set(location.videoId, values);
   }
@@ -213,26 +245,68 @@ export function catalogCsv(document: CatalogExportDocument): string {
     video.capturedAtSource,
     video.presence,
     (locations.get(video.id) ?? []).join(CSV_DELIMITER),
+    [
+      ...new Set(
+        document.locations
+          .filter((location) => location.videoId === video.id)
+          .flatMap((location) => location.albums),
+      ),
+    ].join(CSV_DELIMITER),
     (links.get(video.id) ?? []).join(CSV_DELIMITER),
   ]);
   return `${[headers, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n')}\r\n`;
 }
 
 export function assertSafeExportPath(db: Database.Database, destination: string): void {
-  const candidates = [destination];
-  if (fs.existsSync(destination)) {
-    const resolved = fs.realpathSync(destination);
-    if (resolved !== destination) candidates.push(resolved);
+  const absolute = path.resolve(destination);
+  try {
+    if (fs.lstatSync(absolute).isSymbolicLink()) {
+      throw new Error('Choose a regular CSV or JSON file, not a symbolic link.');
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  const lookup = db.prepare('SELECT 1 FROM video_locations WHERE path=? OR path_key=? LIMIT 1');
+  const resolved = path.join(fs.realpathSync(path.dirname(absolute)), path.basename(absolute));
+  const candidates = [absolute, resolved];
   for (const candidate of candidates) {
-    if (VIDEO_EXTENSIONS.has(path.extname(candidate).toLowerCase())) {
+    if (VIDEO_EXTENSIONS.has(path.extname(candidate).toLowerCase().slice(1))) {
       throw new Error('Choose a CSV or JSON file, not a video file.');
     }
+    if (!['.csv', '.json'].includes(path.extname(candidate).toLowerCase())) {
+      throw new Error('Choose a CSV or JSON file.');
+    }
+  }
+  const lookup = db.prepare('SELECT 1 FROM video_locations WHERE path=? OR path_key=? LIMIT 1');
+  const roots = db
+    .prepare(
+      `SELECT path AS rootPath FROM libraries
+       UNION ALL SELECT source_path AS rootPath FROM takeout_exports
+       UNION ALL SELECT source_path AS rootPath FROM takeout_export_files`,
+    )
+    .all() as Array<{ rootPath: string }>;
+  const isInside = (root: string, candidate: string): boolean => {
+    let resolvedRoot = path.resolve(root);
+    try {
+      resolvedRoot = fs.realpathSync(resolvedRoot);
+    } catch {
+      // A removed/offline library can still be present in the catalog.
+    }
+    const relative = path.relative(resolvedRoot, candidate);
+    return (
+      relative === '' ||
+      (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+    );
+  };
+  for (const candidate of candidates) {
     if (lookup.get(candidate, pathKey(candidate))) {
       throw new Error(
         'That path is a cataloged video or Takeout source file. Choose another file.',
       );
+    }
+    for (const root of roots) {
+      if (isInside(root.rootPath, candidate)) {
+        throw new Error('Choose a path outside registered library and Takeout folders.');
+      }
     }
   }
 }
@@ -241,13 +315,30 @@ export async function exportCatalog(
   db: Database.Database,
   destination: string,
   format: ExportFormat,
-  writer: Writer = (file, contents) => fs.promises.writeFile(file, contents, 'utf8'),
+  writer?: Writer,
 ): Promise<ExportResult> {
+  if (format !== 'csv' && format !== 'json') throw new Error('Choose CSV or JSON.');
   assertSafeExportPath(db, destination);
+  if (path.extname(destination).toLowerCase() !== `.${format}`) {
+    throw new Error(`Choose a .${format} file for this export.`);
+  }
   const document = buildCatalogExport(db);
   const contents =
     format === 'json' ? `${JSON.stringify(document, null, 2)}\n` : catalogCsv(document);
-  await writer(destination, contents);
+  if (writer) {
+    await writer(destination, contents);
+  } else {
+    const temporary = path.join(
+      path.dirname(path.resolve(destination)),
+      `.${path.basename(destination)}.${process.pid}.${Date.now()}.tmp`,
+    );
+    try {
+      await fs.promises.writeFile(temporary, contents, 'utf8');
+      await fs.promises.rename(temporary, destination);
+    } finally {
+      await fs.promises.rm(temporary, { force: true });
+    }
+  }
   return { status: 'exported', path: destination, videoCount: document.videos.length };
 }
 

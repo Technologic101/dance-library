@@ -432,6 +432,37 @@ describe('App', () => {
     expect(await screen.findByText(/Exported 2 videos to \/tmp\/dance-library.json/)).toBeTruthy();
   });
 
+  it('clears the export notice on cancel and reports export errors', async () => {
+    const exportCatalog = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 'cancelled' as const })
+      .mockRejectedValueOnce(new Error('destination is unsafe'));
+    api({ exportCatalog });
+    render(<App />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV…' }));
+    await waitFor(() => expect(screen.queryByText(/Preparing CSV/)).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Export JSON…' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Export failed: destination is unsafe',
+    );
+  });
+
+  it('disables export buttons while an export is busy', async () => {
+    const pending =
+      deferred<Awaited<ReturnType<NonNullable<typeof window.danceLibrary>['exportCatalog']>>>();
+    api({ exportCatalog: () => pending.promise });
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Export CSV…' }));
+    expect(
+      (screen.getByRole('button', { name: 'Exporting CSV…' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'Export JSON…' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    await act(async () => pending.resolve({ status: 'cancelled' }));
+  });
+
   it('imports a Takeout folder, shows scan progress, and opens all report buckets', async () => {
     let progressListener:
       | ((
@@ -1398,7 +1429,11 @@ describe('App', () => {
       ],
     });
     render(<App />);
-    fireEvent.change(await screen.findByRole('combobox', { name: /Playlist/ }), {
+    const playlistPicker = await screen.findByRole('combobox', { name: /Playlist/ });
+    await waitFor(() =>
+      expect(within(playlistPicker).getByRole('option', { name: 'Practice' })).toBeTruthy(),
+    );
+    fireEvent.change(playlistPicker, {
       target: { value: 'playlist-1' },
     });
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Select lesson-basic.mp4' }));
