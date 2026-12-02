@@ -522,6 +522,28 @@ describe('App', () => {
     expect(screen.getByText('Google dance.mp4')).toBeTruthy();
   });
 
+  it('describes mixed unverified sources when copy need is unknown', async () => {
+    const mixedReport: ConsolidationReport = {
+      ...consolidationReport,
+      googleOnly: [
+        {
+          ...consolidationReport.googleOnly[2]!,
+          unverifiedSources: ['drive', 'takeout'],
+        },
+      ],
+      counts: { ...consolidationReport.counts, googleOnly: 1 },
+    };
+    api({ getConsolidationReport: async () => mixedReport });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+
+    const item = (await screen.findByText('Uncertain Google dance.mp4')).closest('li');
+    expect(item).toBeTruthy();
+    expect(within(item!).getByText('Copy need unknown — a drive copy is unverified.')).toBeTruthy();
+    expect(within(item!).getByText('Also has an unverified Takeout copy.')).toBeTruthy();
+    expect(within(item!).queryByText(/drive and Takeout/)).toBeNull();
+  });
+
   it('opens and clearly presents the read-only copy plan', async () => {
     const buildCopyDryRunPlan = vi.fn(async () => copyPlan);
     api({
@@ -879,7 +901,11 @@ describe('App', () => {
     await act(async () => scan.promise);
 
     expect(buildCopyDryRunPlan).toHaveBeenCalledOnce();
+    build.resolve({ ...copyPlan, libraryPath: '/stale-folder-change' });
+    await act(async () => build.promise);
     expect(screen.getByText(/This plan may be out of date/)).toBeTruthy();
+    expect(screen.getByText(`Plan built for: ${copyPlan.libraryPath}`)).toBeTruthy();
+    expect(screen.queryByText('Plan built for: /stale-folder-change')).toBeNull();
   });
 
   it('marks the copy plan stale when an import finishes there', async () => {
@@ -895,6 +921,32 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Import Takeout folder' }));
 
     expect(await screen.findByText(/This plan may be out of date/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to report' }));
+    expect(screen.queryByText('Report data may be out of date.')).toBeNull();
+  });
+
+  it('clears a rebuild error when another library task starts', async () => {
+    const scan = deferred<Awaited<ReturnType<DanceLibraryApi['scanLibrary']>>>();
+    const buildCopyDryRunPlan = vi
+      .fn<NonNullable<typeof window.danceLibrary>['buildCopyDryRunPlan']>()
+      .mockResolvedValueOnce(copyPlan)
+      .mockRejectedValueOnce(new Error('Plan rebuild failed'));
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan,
+      scanLibrary: () => scan.promise,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove dance' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Rebuild plan' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Plan rebuild failed');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan dance' }));
+    await waitFor(() => expect(screen.queryByText('Plan rebuild failed')).toBeNull());
+    scan.resolve({} as Awaited<ReturnType<DanceLibraryApi['scanLibrary']>>);
+    await act(async () => scan.promise);
   });
 
   it('ignores an older rebuild failure after a newer rebuild succeeds', async () => {
@@ -1185,14 +1237,69 @@ describe('App', () => {
     expect(screen.getByText(/2 errors and 1 offline folders/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
-    expect(screen.getByRole('button', { name: 'Open report' })).toBeTruthy();
     const open = screen.getByRole<HTMLButtonElement>('button', {
       name: 'Open consolidation report',
     });
     await waitFor(() => expect(open.disabled).toBe(false));
+    expect(screen.getByText(/2 errors and 1 offline folders/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open report' })).toBeTruthy();
     fireEvent.click(open);
     expect(await screen.findByText(/Import summary:/)).toBeTruthy();
     expect(screen.getByText(/2 errors · 1 offline/)).toBeTruthy();
+  });
+
+  it('keeps an incomplete deferred import visible when add skips a folder', async () => {
+    let finishImport!: (value: TakeoutImportResult) => void;
+    api({
+      importTakeout: () => new Promise((resolve) => (finishImport = resolve)),
+      addLibraries: async () => ({
+        added: [],
+        skipped: [{ path: '/dance', message: 'That folder is already in the library.' }],
+        scan: null,
+      }),
+      getConsolidationReport: async () => consolidationReport,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import Takeout folder' }));
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    await openEditorAfterSelection();
+    await act(async () =>
+      finishImport({
+        ...takeoutResult,
+        scan: { ...takeoutResult.scan, errors: 2, offline: 1 },
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
+
+    expect(await screen.findByText(/2 errors and 1 offline folders/)).toBeTruthy();
+    expect(screen.getByText(/That folder is already in the library/)).toBeTruthy();
+    const openReport = screen.getByRole('button', { name: 'Open report' });
+    fireEvent.click(openReport);
+    expect(await screen.findByText(/Import summary:/)).toBeTruthy();
+    expect(screen.getByText(/2 errors · 1 offline/)).toBeTruthy();
+  });
+
+  it('disables the deferred Open report action while another task is busy', async () => {
+    let finishImport!: (value: TakeoutImportResult) => void;
+    const add = deferred<Awaited<ReturnType<DanceLibraryApi['addLibraries']>>>();
+    api({
+      importTakeout: () => new Promise((resolve) => (finishImport = resolve)),
+      addLibraries: () => add.promise,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import Takeout folder' }));
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    await openEditorAfterSelection();
+    await act(async () => finishImport(takeoutResult));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    const openReport = screen.getByRole<HTMLButtonElement>('button', { name: 'Open report' });
+    await waitFor(() => expect(openReport.disabled).toBe(false));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
+    await waitFor(() => expect(openReport.disabled).toBe(true));
+    add.resolve({ added: [], skipped: [], scan: null });
+    await act(async () => add.promise);
   });
 
   it('keeps a successful import report fresh when the catalog reload fails', async () => {
@@ -1306,6 +1413,26 @@ describe('App', () => {
     expect(getConsolidationReport).toHaveBeenCalledTimes(3);
   });
 
+  it('shows the existing report as stale while re-opening it', async () => {
+    const refresh = deferred<ConsolidationReport>();
+    const getConsolidationReport = vi
+      .fn<NonNullable<typeof window.danceLibrary>['getConsolidationReport']>()
+      .mockResolvedValueOnce(consolidationReport)
+      .mockImplementationOnce(() => refresh.promise);
+    api({ getConsolidationReport });
+    render(<App />);
+    const open = await screen.findByRole('button', { name: 'Open consolidation report' });
+    fireEvent.click(open);
+    await screen.findByRole('heading', { name: 'Consolidation report' });
+
+    fireEvent.click(open);
+    expect(screen.getByText('Report data may be out of date.')).toBeTruthy();
+    expect(open).toHaveProperty('disabled', true);
+    refresh.resolve(consolidationReport);
+    await act(async () => refresh.promise);
+    await waitFor(() => expect(screen.queryByText('Report data may be out of date.')).toBeNull());
+  });
+
   it('moves focus into the report and returns it to the opening button', async () => {
     api({ getConsolidationReport: async () => consolidationReport });
     render(<App />);
@@ -1347,6 +1474,42 @@ describe('App', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Open consolidation report' }));
     const heading = await screen.findByRole('heading', { name: 'Consolidation report' });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    const opener = await screen.findByRole('button', { name: 'Playlist lesson' });
+    opener.focus();
+    fireEvent.click(opener);
+    await screen.findByRole('dialog', { name: 'Practice Playlist lesson' });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
+  it('keeps focus on a playlist entry when its player closes over the copy plan', async () => {
+    const entry = {
+      id: 'entry-1',
+      playlistId: 'playlist-1',
+      position: 0,
+      videoId: 'vid-1',
+      loopA: null,
+      loopB: null,
+      speed: null,
+      title: 'Playlist lesson',
+      available: 1,
+    };
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan: async () => copyPlan,
+      listPlaylists: async () => [
+        { id: 'playlist-1', name: 'Practice', createdAt: 'x', updatedAt: 'x' },
+      ],
+      listPlaylistEntries: async () => [entry],
+    });
+    render(<App />);
+    fireEvent.change(await screen.findByRole('combobox', { name: /Playlist/ }), {
+      target: { value: 'playlist-1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+    const heading = await screen.findByRole('heading', { name: 'Copy plan review' });
     await waitFor(() => expect(document.activeElement).toBe(heading));
     const opener = await screen.findByRole('button', { name: 'Playlist lesson' });
     opener.focus();
@@ -1500,8 +1663,13 @@ describe('App', () => {
         available: 1,
       },
     ];
-    let finishSave!: () => void;
-    const pendingSave = new Promise<void>((resolve) => (finishSave = resolve));
+    const pendingSave = deferred<void>();
+    const setPlaylistEntryLoop = vi.fn(async (id, loopA, loopB, speed) => {
+      await pendingSave.promise;
+      entries = entries.map((entry) =>
+        entry.id === id ? { ...entry, loopA, loopB, speed } : entry,
+      );
+    });
     api({
       listPlaylists: async () => [
         {
@@ -1512,12 +1680,7 @@ describe('App', () => {
         },
       ],
       listPlaylistEntries: async () => entries,
-      setPlaylistEntryLoop: async (id, loopA, loopB, speed) => {
-        await pendingSave;
-        entries = entries.map((entry) =>
-          entry.id === id ? { ...entry, loopA, loopB, speed } : entry,
-        );
-      },
+      setPlaylistEntryLoop,
     });
     render(<App />);
     fireEvent.change(await screen.findByRole('combobox', { name: /Playlist/ }), {
@@ -1541,10 +1704,14 @@ describe('App', () => {
     media.currentTime = 4;
     fireEvent.click(screen.getByRole('button', { name: 'Set B' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save loop to this entry' }));
+    await waitFor(() => expect(setPlaylistEntryLoop).toHaveBeenCalledWith('entry-1', 2, 4, 1));
     fireEvent.keyDown(window, { key: 'n' });
     expect(screen.getByRole('dialog').getAttribute('aria-label')).toBe('Practice social.mov');
-    finishSave();
-    await waitFor(() => expect(entries[0]).toMatchObject({ loopA: 2, loopB: 4 }));
+    await act(async () => {
+      pendingSave.resolve();
+      await pendingSave.promise;
+    });
+    expect(entries[0]).toMatchObject({ loopA: 2, loopB: 4 });
     expect(screen.getByRole('dialog').getAttribute('aria-label')).toBe('Practice social.mov');
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -1915,6 +2082,53 @@ describe('App', () => {
     expect((input as HTMLInputElement).value).toBe('Edited title');
     fireEvent.keyDown(input.closest('aside')!, { key: 'z', ctrlKey: true });
     await waitFor(() => expect(undoLastEdit).toHaveBeenCalledOnce());
+    input = await screen.findByRole('textbox', { name: 'Title' });
+    expect((input as HTMLInputElement).value).toBe('');
+  });
+
+  it('remounts an open editor after undo even when the catalog reload fails', async () => {
+    let title: string | null = null;
+    const getVideoDetails = vi.fn(async (id: string) => ({ ...apiDetails(id), title }));
+    const updateVideo = vi.fn(async (id: string, patch: VideoUpdate) => {
+      title = patch.title ?? null;
+      return {
+        ...apiDetails(id),
+        title,
+        displayTitle: title ?? 'lesson-basic.mp4',
+        undoToken: 'edit-1',
+      };
+    });
+    const undoLastEdit = vi.fn(async () => {
+      title = null;
+      return {
+        status: 'undone' as const,
+        restored: 1,
+        skipped: 0,
+        conflicts: 0,
+        canUndo: false,
+        title: 'lesson-basic.mp4',
+      };
+    });
+    const listVideos = vi
+      .fn<NonNullable<typeof window.danceLibrary>['listVideos']>()
+      .mockResolvedValueOnce({ items: [present, missing], total: 2 })
+      .mockResolvedValueOnce({ items: [present, missing], total: 2 })
+      .mockRejectedValueOnce(new Error('Undo catalog reload failed'));
+    api({ getVideoDetails, updateVideo, undoLastEdit, listVideos });
+    render(<App />);
+    await screen.findByRole('heading', { name: 'lesson-basic.mp4' });
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    await openEditorAfterSelection();
+    let input = await screen.findByRole('textbox', { name: 'Title' });
+    fireEvent.change(input, { target: { value: 'Edited title' } });
+    fireEvent.keyDown(input.closest('aside')!, { key: 's', ctrlKey: true });
+    await screen.findByRole('button', { name: 'Undo' });
+    await openEditorAfterSelection();
+    input = await screen.findByRole('textbox', { name: 'Title' });
+
+    fireEvent.keyDown(input.closest('aside')!, { key: 'z', ctrlKey: true });
+    await waitFor(() => expect(undoLastEdit).toHaveBeenCalledOnce());
+    expect((await screen.findByRole('alert')).textContent).toContain('Undo catalog reload failed');
     input = await screen.findByRole('textbox', { name: 'Title' });
     expect((input as HTMLInputElement).value).toBe('');
   });
