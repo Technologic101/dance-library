@@ -223,6 +223,16 @@ const takeoutResult: TakeoutImportResult = {
   report: consolidationReport,
 };
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 function apiDetails(id: string): VideoDetails {
   return {
     id,
@@ -525,9 +535,10 @@ describe('App', () => {
 
     const heading = await screen.findByRole('heading', { name: 'Copy plan review' });
     expect(buildCopyDryRunPlan).toHaveBeenCalledOnce();
+    expect(screen.getByText(`Current folder: ${copyPlan.libraryPath}`)).toBeTruthy();
     expect(screen.getByLabelText('Folder path')).toHaveProperty('value', copyPlan.libraryPath);
     expect(screen.getByText('1 clip')).toBeTruthy();
-    const totals = screen.getByRole('region', { name: 'Plan totals' });
+    const totals = screen.getByRole('status', { name: 'Plan totals' });
     expect(totals.textContent).toContain('5.00 MiB total');
     expect(totals.textContent).toContain('Free space: 512.0 MiB');
     expect(screen.getByText('Google dance.mp4')).toBeTruthy();
@@ -544,6 +555,56 @@ describe('App', () => {
     );
   });
 
+  it('keeps copy-plan opening disabled throughout a pending scan', async () => {
+    const scan = deferred<Awaited<ReturnType<DanceLibraryApi['scanLibrary']>>>();
+    const buildCopyDryRunPlan = vi.fn(async () => copyPlan);
+    api({
+      scanLibrary: vi.fn(() => scan.promise),
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    const rescan = await screen.findByRole('button', { name: 'Rescan dance' });
+    const rescanAll = screen.getByRole('button', { name: 'Rescan all' });
+    const opener = screen.getByRole('button', { name: 'Review copy plan' });
+    fireEvent.click(rescan);
+
+    await waitFor(() => expect(opener).toHaveProperty('disabled', true));
+    fireEvent.click(opener);
+    expect(rescanAll).toHaveProperty('disabled', true);
+    expect(buildCopyDryRunPlan).not.toHaveBeenCalled();
+    scan.resolve({
+      libraries: 1,
+      discovered: 1,
+      added: 0,
+      updated: 0,
+      unchanged: 1,
+      linked: 0,
+      missing: 0,
+      offline: 0,
+      errors: 0,
+    });
+    await waitFor(() => expect(rescan).toHaveProperty('disabled', false));
+  });
+
+  it('shows a plan-build failure on the report and stays there', async () => {
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan: async () => {
+        throw new Error('Could not inspect free space');
+      },
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Could not inspect free space',
+    );
+    expect(screen.getByRole('heading', { name: 'Consolidation report' })).toBeTruthy();
+  });
+
   it('shows an empty copy plan as a success state', async () => {
     api({
       getConsolidationReport: async () => consolidationReport,
@@ -552,8 +613,8 @@ describe('App', () => {
         candidates: [],
         skips: [],
         totalBytes: 0,
-        freeBytes: 0,
-        hasEnoughSpace: true,
+        freeBytes: null,
+        hasEnoughSpace: false,
       }),
     });
     render(<App />);
@@ -563,6 +624,53 @@ describe('App', () => {
     expect(await screen.findByText('Nothing needs copying.')).toBeTruthy();
     expect(screen.getByText('No clips need copying. The plan is complete.')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('promotes byte values that round up into the next unit', async () => {
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan: async () => ({
+        ...copyPlan,
+        totalBytes: 1_048_575,
+      }),
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+
+    expect((await screen.findByRole('status', { name: 'Plan totals' })).textContent).toContain(
+      '1.00 MiB total',
+    );
+  });
+
+  it('suppresses catalog selection and edit shortcuts in the copy-plan view', async () => {
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan: async () => copyPlan,
+    });
+    render(<App />);
+    await screen.findByRole('heading', { name: /2 videos/ });
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByRole('option')
+          .filter((item) => item.getAttribute('aria-selected') === 'true'),
+      ).toHaveLength(1),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+    await screen.findByRole('heading', { name: 'Copy plan review' });
+
+    fireEvent.keyDown(window, { key: 'a', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 'e' });
+    expect(screen.queryByRole('heading', { name: /Edit selected videos/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to videos' }));
+    await screen.findByRole('heading', { name: /2 videos/ });
+    expect(
+      screen.getAllByRole('option').filter((item) => item.getAttribute('aria-selected') === 'true'),
+    ).toHaveLength(0);
   });
 
   it('explains unknown and insufficient free space', async () => {
@@ -602,8 +710,103 @@ describe('App', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('cannot overlap');
     expect(screen.getByRole('heading', { name: 'Copy plan review' })).toBeTruthy();
     expect(screen.getByText('Google dance.mp4')).toBeTruthy();
+    expect(screen.getByText(`Current folder: ${copyPlan.libraryPath}`)).toBeTruthy();
     expect(setManagedLibraryPath).toHaveBeenCalledWith('/takeout/managed');
     expect(buildCopyDryRunPlan).toHaveBeenCalledOnce();
+  });
+
+  it('uses the resolved folder and replaces the plan after a successful path change', async () => {
+    const rebuilt = { ...copyPlan, libraryPath: '/resolved/library', candidates: [] };
+    const buildCopyDryRunPlan = vi
+      .fn<NonNullable<typeof window.danceLibrary>['buildCopyDryRunPlan']>()
+      .mockResolvedValueOnce(copyPlan)
+      .mockResolvedValueOnce(rebuilt);
+    const setManagedLibraryPath = vi.fn(async () => rebuilt.libraryPath);
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan,
+      setManagedLibraryPath,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+    const input = await screen.findByLabelText('Folder path');
+    fireEvent.change(input, { target: { value: '/requested/library' } });
+    fireEvent.submit(input.closest('form')!);
+
+    await waitFor(() => expect(input).toHaveProperty('value', rebuilt.libraryPath));
+    expect(screen.getByText(`Current folder: ${rebuilt.libraryPath}`)).toBeTruthy();
+    expect(screen.getByText('No clips need copying. The plan is complete.')).toBeTruthy();
+    expect(setManagedLibraryPath).toHaveBeenCalledWith('/requested/library');
+    expect(buildCopyDryRunPlan).toHaveBeenCalledTimes(2);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Change folder' })),
+    );
+  });
+
+  it('keeps the old plan but marks it outdated when rebuilding after a saved path fails', async () => {
+    const buildCopyDryRunPlan = vi
+      .fn<NonNullable<typeof window.danceLibrary>['buildCopyDryRunPlan']>()
+      .mockResolvedValueOnce(copyPlan)
+      .mockRejectedValueOnce(new Error('Free-space lookup failed'));
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan,
+      setManagedLibraryPath: async () => '/resolved/new-library',
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+    const input = await screen.findByLabelText('Folder path');
+    fireEvent.change(input, { target: { value: '/requested/new-library' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Change folder' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Free-space lookup failed');
+    expect(input).toHaveProperty('value', '/resolved/new-library');
+    expect(screen.getByText(`Current folder: ${copyPlan.libraryPath}`)).toBeTruthy();
+    expect(screen.getByText(/This plan may be out of date/)).toBeTruthy();
+    expect(screen.getByText('Google dance.mp4')).toBeTruthy();
+  });
+
+  it('ignores an older plan response that arrives after a newer rebuild', async () => {
+    const older = deferred<CopyDryRunPlan>();
+    const newer = { ...copyPlan, libraryPath: '/newest', candidates: [] };
+    const buildCopyDryRunPlan = vi
+      .fn<NonNullable<typeof window.danceLibrary>['buildCopyDryRunPlan']>()
+      .mockResolvedValueOnce(copyPlan)
+      .mockImplementationOnce(() => older.promise)
+      .mockResolvedValueOnce(newer);
+    api({ getConsolidationReport: async () => consolidationReport, buildCopyDryRunPlan });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+    await screen.findByRole('heading', { name: 'Copy plan review' });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove dance' }));
+    const rebuild = await screen.findByRole('button', { name: 'Rebuild plan' });
+    fireEvent.click(rebuild);
+    fireEvent.click(rebuild);
+    await screen.findByText(`Current folder: ${newer.libraryPath}`);
+    older.resolve({ ...copyPlan, libraryPath: '/older' });
+
+    await act(async () => older.promise);
+    expect(screen.queryByText('Current folder: /older')).toBeNull();
+    expect(screen.getByText(`Current folder: ${newer.libraryPath}`)).toBeTruthy();
+  });
+
+  it('marks the plan and report stale after removing a folder from the plan view', async () => {
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan: async () => copyPlan,
+      removeLibrary: async () => ({ ok: true }),
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove dance' }));
+
+    expect(await screen.findByText(/This plan may be out of date/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to report' }));
+    expect(await screen.findByText('Report data may be out of date.')).toBeTruthy();
   });
 
   it('shows report import failures and progress, then allows a second import', async () => {

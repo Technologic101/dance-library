@@ -300,8 +300,28 @@ describe('copy dry-run planner', () => {
       'mtime-unchanged',
     );
 
-    expect((await planner.buildPlan()).candidates[0]?.videoId).toBe('mtime-unchanged');
+    const plan = await planner.buildPlan();
+    expect(plan.candidates[0]?.videoId).toBe('mtime-unchanged');
+    expect(plan.skips).toEqual([]);
   });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'uses the default read probe to skip a chmod-unreadable source',
+    async () => {
+      const { root, db, planner } = setup();
+      const source = addVideo(db, root, { id: 'chmod-denied', content: 'locked' });
+      fs.chmodSync(source.file, 0o000);
+      try {
+        await expect(planner.buildPlan()).resolves.toMatchObject({
+          candidates: [],
+          skips: [{ videoId: 'chmod-denied', reason: 'source-unavailable' }],
+          totalBytes: 0,
+        });
+      } finally {
+        fs.chmodSync(source.file, 0o600);
+      }
+    },
+  );
 
   it('skips a source that can be statted but cannot be read', async () => {
     const { root, db, io } = setup();

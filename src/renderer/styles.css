@@ -628,10 +628,10 @@ h2 {
 .copy-plan-path label {
   display: flex;
   flex-direction: column;
-  flex: 1 1 28rem;
   gap: 0.3rem;
 }
 .copy-plan-path input {
+  flex: 1 1 28rem;
   width: 100%;
 }
 .file-path {

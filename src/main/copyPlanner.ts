@@ -56,11 +56,14 @@ const defaultFs: PlannerFs = {
     return { size: Number(value.size), mtimeNs: value.mtimeNs.toString() };
   },
   isReadable(file) {
+    let descriptor: number | null = null;
     try {
-      fs.accessSync(file, fs.constants.R_OK);
+      descriptor = fs.openSync(file, 'r');
       return true;
     } catch {
       return false;
+    } finally {
+      if (descriptor != null) fs.closeSync(descriptor);
     }
   },
   isDirectory(folder) {

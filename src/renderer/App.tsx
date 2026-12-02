@@ -71,6 +71,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   const [mainView, setMainView] = useState<MainView>('catalog');
   const [report, setReport] = useState<ConsolidationReport | null>(null);
   const [copyPlan, setCopyPlan] = useState<CopyDryRunPlan | null>(null);
+  const [copyPlanPossiblyOutdated, setCopyPlanPossiblyOutdated] = useState(false);
   const [importSummary, setImportSummary] = useState<Pick<
     TakeoutImportResult,
     'scan' | 'sidecarsRead' | 'albumReferences'
@@ -121,6 +122,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   const mainViewRef = useRef(mainView);
   const reportRef = useRef(report);
   const importedReportReadyRef = useRef(importedReportReady);
+  const planRequestRef = useRef(0);
   scanBusyRef.current = busy;
   undoBusyRef.current = undoBusy;
   videosRef.current = videos;
@@ -401,6 +403,26 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     if (mainViewRef.current === 'report' && reportRef.current) setReportPossiblyOutdated(true);
   }
 
+  function markPlanningViewsOutdated(): void {
+    if (reportRef.current) setReportPossiblyOutdated(true);
+    if (mainViewRef.current === 'copy-plan') setCopyPlanPossiblyOutdated(true);
+  }
+
+  async function rebuildPlan(): Promise<CopyDryRunPlan | null> {
+    const request = ++planRequestRef.current;
+    try {
+      const next = await api.buildCopyDryRunPlan();
+      if (request !== planRequestRef.current) return null;
+      setCopyPlan(next);
+      setCopyPlanPossiblyOutdated(false);
+      return next;
+    } catch (caught) {
+      if (request === planRequestRef.current && mainViewRef.current === 'copy-plan')
+        setCopyPlanPossiblyOutdated(true);
+      throw caught;
+    }
+  }
+
   async function runTask(
     task: () => Promise<void>,
     options: { importTask?: boolean; preserveImportSummary?: boolean } = {},
@@ -412,8 +434,10 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
       if (!options.importTask && !options.preserveImportSummary) setImportSummary(null);
       await reload();
       if (!options.importTask && mainViewRef.current === 'report') await refreshReport();
+      else if (!options.importTask) markPlanningViewsOutdated();
     } catch (caught) {
       markVisibleReportOutdated();
+      markPlanningViewsOutdated();
       setLoadError(messageOf(caught));
     } finally {
       setBusy(false);
@@ -527,7 +551,8 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     setBusy(true);
     setLoadError(null);
     try {
-      setCopyPlan(await api.buildCopyDryRunPlan());
+      const plan = await rebuildPlan();
+      if (!plan) return;
       setSelected(new Set());
       selectionAnchor.current = -1;
       selectionExtent.current = -1;
@@ -823,6 +848,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
               possiblyOutdated={reportPossiblyOutdated}
               focusVersion={reportFocusVersion}
               dialogOpen={Boolean(editingIds || playing)}
+              busy={busy}
               onOpenCopyPlan={onOpenCopyPlan}
               onCopyPlanOpener={(button) => {
                 if (button) copyPlanOpenerRef.current = button;
@@ -853,10 +879,14 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
                 )
               }
               dialogOpen={Boolean(editingIds || playing)}
-              onPlan={setCopyPlan}
+              possiblyOutdated={copyPlanPossiblyOutdated}
+              onRebuild={rebuildPlan}
               onClose={() => {
                 setMainView(report ? 'report' : 'catalog');
-                setTimeout(() => copyPlanOpenerRef.current?.focus(), 0);
+                setTimeout(() => {
+                  if (report) copyPlanOpenerRef.current?.focus();
+                  else catalogHeadingRef.current?.focus();
+                }, 0);
               }}
             />
           ) : (
@@ -1121,6 +1151,7 @@ function ConsolidationReportView({
   possiblyOutdated,
   focusVersion,
   dialogOpen,
+  busy,
   onOpenCopyPlan,
   onCopyPlanOpener,
   onClose,
@@ -1130,6 +1161,7 @@ function ConsolidationReportView({
   possiblyOutdated: boolean;
   focusVersion: number;
   dialogOpen: boolean;
+  busy: boolean;
   onOpenCopyPlan: () => Promise<void>;
   onCopyPlanOpener: (button: HTMLButtonElement | null) => void;
   onClose: () => void;
@@ -1151,7 +1183,12 @@ function ConsolidationReportView({
           <p className="report-intro">Report only. No files are copied or changed.</p>
         </div>
         <div className="report-actions">
-          <button ref={onCopyPlanOpener} type="button" onClick={() => void onOpenCopyPlan()}>
+          <button
+            ref={onCopyPlanOpener}
+            type="button"
+            onClick={() => void onOpenCopyPlan()}
+            disabled={busy || dialogOpen}
+          >
             Review copy plan
           </button>
           <button type="button" onClick={onClose}>
@@ -1223,17 +1260,20 @@ function CopyPlanView({
   plan,
   titles,
   dialogOpen,
-  onPlan,
+  possiblyOutdated,
+  onRebuild,
   onClose,
 }: {
   api: DanceLibraryApi;
   plan: CopyDryRunPlan;
   titles: ReadonlyMap<string, string>;
   dialogOpen: boolean;
-  onPlan: (plan: CopyDryRunPlan) => void;
+  possiblyOutdated: boolean;
+  onRebuild: () => Promise<CopyDryRunPlan | null>;
   onClose: () => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const changeFolderButtonRef = useRef<HTMLButtonElement>(null);
   const [folder, setFolder] = useState(plan.libraryPath);
   const [changing, setChanging] = useState(false);
   const [pathError, setPathError] = useState<string | null>(null);
@@ -1246,23 +1286,34 @@ function CopyPlanView({
     setChanging(true);
     setPathError(null);
     try {
-      await api.setManagedLibraryPath(folder);
-      onPlan(await api.buildCopyDryRunPlan());
+      const resolved = await api.setManagedLibraryPath(folder);
+      setFolder(resolved);
+      await onRebuild();
     } catch (caught) {
       setPathError(messageOf(caught));
     } finally {
       setChanging(false);
+      setTimeout(() => changeFolderButtonRef.current?.focus(), 0);
+    }
+  }
+
+  async function rebuildDisplayedPlan(): Promise<void> {
+    setPathError(null);
+    try {
+      await onRebuild();
+    } catch (caught) {
+      setPathError(messageOf(caught));
     }
   }
 
   const enoughSpaceMessage =
-    plan.freeBytes == null
-      ? 'Free space is unknown. Space must be checked before copying can be offered.'
-      : plan.hasEnoughSpace
-        ? plan.candidates.length
+    plan.candidates.length === 0
+      ? 'Nothing needs copying.'
+      : plan.freeBytes == null
+        ? 'Free space is unknown. Space must be checked before copying can be offered.'
+        : plan.hasEnoughSpace
           ? 'Enough space is available, including 100 MiB of safety headroom.'
-          : 'Nothing needs copying.'
-        : 'Not enough space. The plan requires its copy total plus 100 MiB of safety headroom.';
+          : 'Not enough space. The plan requires its copy total plus 100 MiB of safety headroom.';
   return (
     <div className="consolidation-report copy-plan">
       <div className="catalog-head">
@@ -1279,7 +1330,14 @@ function CopyPlanView({
       <section className="copy-plan-library" aria-labelledby="copy-plan-library-heading">
         <h3 id="copy-plan-library-heading">Managed library folder</h3>
         <p>Future approved copies will go into this folder.</p>
-        <div className="copy-plan-path">
+        <p className="file-path">Current folder: {plan.libraryPath}</p>
+        <form
+          className="copy-plan-path"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void changeFolder();
+          }}
+        >
           <label htmlFor="managed-library-path">Folder path</label>
           <input
             id="managed-library-path"
@@ -1287,15 +1345,24 @@ function CopyPlanView({
             onChange={(event) => setFolder(event.target.value)}
             disabled={changing}
           />
-          <button type="button" onClick={() => void changeFolder()} disabled={changing}>
+          <button ref={changeFolderButtonRef} type="submit" disabled={changing}>
             {changing ? 'Changing folder…' : 'Change folder'}
           </button>
-        </div>
+        </form>
         {pathError ? <p role="alert">{pathError}</p> : null}
       </section>
+      {possiblyOutdated ? (
+        <p className="report-stale" role="status">
+          This plan may be out of date.{' '}
+          <button type="button" onClick={() => void rebuildDisplayedPlan()}>
+            Rebuild plan
+          </button>
+        </p>
+      ) : null}
       <section
         className={`copy-plan-summary${!plan.hasEnoughSpace ? ' report-stale' : ''}`}
         aria-label="Plan totals"
+        role="status"
       >
         <p>
           <strong>
@@ -1379,6 +1446,11 @@ function formatBytes(bytes: number): string {
   for (let index = 1; value >= 1024 && index < units.length; index += 1) {
     value /= 1024;
     unit = units[index]!;
+  }
+  const decimals = value >= 10 ? 1 : 2;
+  if (Number(value.toFixed(decimals)) >= 1024 && unit !== units.at(-1)) {
+    value /= 1024;
+    unit = units[units.indexOf(unit) + 1]!;
   }
   return `${value.toFixed(value >= 10 ? 1 : 2)} ${unit}`;
 }
