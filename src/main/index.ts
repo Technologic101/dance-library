@@ -8,6 +8,7 @@ import {
   session,
   type MessageBoxOptions,
   type OpenDialogOptions,
+  type SaveDialogOptions,
 } from 'electron';
 import started from 'electron-squirrel-startup';
 import {
@@ -20,6 +21,8 @@ import {
   type VideoChangeResult,
   type VideoCounts,
   type VideoListPage,
+  type ExportFormat,
+  type ExportResult,
 } from '../shared/api';
 import { parseVideoQuery } from '../shared/search';
 import { collectHealth } from './health';
@@ -28,6 +31,7 @@ import { catalogPath, openCatalog } from './db/catalog';
 import { handleThumbProtocol } from './thumbsProtocol';
 import { handleMediaProtocol, registerAppSchemes } from './mediaProtocol';
 import { createPracticeService, type PracticeService } from './practiceService';
+import { chooseAndExportCatalog } from './catalogExport';
 import {
   optionalUndoToken,
   parseVideoUpdate,
@@ -112,7 +116,11 @@ function broadcastProgress(progress: ScanProgress): void {
   }
 }
 
-function registerIpc(service: LibraryService, practice: PracticeService): void {
+function registerIpc(
+  service: LibraryService,
+  practice: PracticeService,
+  db: NonNullable<typeof catalogDb>,
+): void {
   ipcMain.handle(IpcChannels.getHealth, async (): Promise<AppHealth> => {
     const health = await collectHealth(app.getVersion(), app.getPath('userData'), catalogDb);
     const ffprobe = health.ffprobe.ok ? health.ffprobe.version : health.ffprobe.error;
@@ -254,6 +262,31 @@ function registerIpc(service: LibraryService, practice: PracticeService): void {
     noArguments(args);
     return service.buildCopyDryRunPlan();
   });
+  ipcMain.handle(
+    IpcChannels.exportCatalog,
+    async (_event, requestedFormat: unknown): Promise<ExportResult> => {
+      if (requestedFormat !== 'csv' && requestedFormat !== 'json') {
+        throw new Error('Choose CSV or JSON.');
+      }
+      const format: ExportFormat = requestedFormat;
+      const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      const date = new Date().toISOString().slice(0, 10);
+      const options: SaveDialogOptions = {
+        title: `Export catalog as ${format.toUpperCase()}`,
+        buttonLabel: 'Export',
+        defaultPath: path.join(app.getPath('documents'), `dance-library-catalog-${date}.${format}`),
+        filters: [
+          format === 'csv'
+            ? { name: 'CSV spreadsheet', extensions: ['csv'] }
+            : { name: 'JSON document', extensions: ['json'] },
+        ],
+        properties: ['showOverwriteConfirmation'],
+      };
+      return chooseAndExportCatalog(db, format, () =>
+        parent ? dialog.showSaveDialog(parent, options) : dialog.showSaveDialog(options),
+      );
+    },
+  );
   ipcMain.handle(IpcChannels.getPlaybackSource, (_e, id) =>
     practice.getPlaybackSource(videoId(id)),
   );
@@ -358,7 +391,7 @@ void app.whenReady().then(async () => {
   const practice = createPracticeService(catalogDb);
   handleThumbProtocol(thumbsDir);
   handleMediaProtocol(catalogDb);
-  registerIpc(service, practice);
+  registerIpc(service, practice, catalogDb);
 
   if (importPath) {
     try {

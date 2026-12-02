@@ -34,6 +34,7 @@ const api: DanceLibraryApi = {
   getManagedLibraryPath: () => ipcRenderer.invoke(IpcChannels.getManagedLibraryPath),
   setManagedLibraryPath: (folder) => ipcRenderer.invoke(IpcChannels.setManagedLibraryPath, folder),
   buildCopyDryRunPlan: () => ipcRenderer.invoke(IpcChannels.buildCopyDryRunPlan),
+  exportCatalog: (format) => ipcRenderer.invoke(IpcChannels.exportCatalog, format),
   getPlaybackSource: (id) => ipcRenderer.invoke(IpcChannels.getPlaybackSource, id),
   listBookmarks: (id) => ipcRenderer.invoke(IpcChannels.listBookmarks, id),
   addBookmark: (id, time, label) => ipcRenderer.invoke(IpcChannels.addBookmark, id, time, label),

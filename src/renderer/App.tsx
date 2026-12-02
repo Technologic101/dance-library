@@ -84,6 +84,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState<'csv' | 'json' | null>(null);
   const [view, setView] = useState<ViewMode>('grid');
   const [editingIds, setEditingIds] = useState<string[] | null>(null);
   const [playing, setPlaying] = useState<Pick<VideoListItem, 'id' | 'displayTitle'> | null>(null);
@@ -593,6 +594,25 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     }
   }
 
+  async function onExport(format: 'csv' | 'json'): Promise<void> {
+    setExporting(format);
+    setLoadError(null);
+    setNotice(`Preparing ${format.toUpperCase()} export…`);
+    try {
+      const result = await api.exportCatalog(format);
+      if (result.status === 'cancelled') setNotice(null);
+      else
+        setNotice(
+          `Exported ${result.videoCount} ${result.videoCount === 1 ? 'video' : 'videos'} to ${result.path}`,
+        );
+    } catch (caught) {
+      setNotice(null);
+      setLoadError(`Export failed: ${messageOf(caught)}`);
+    } finally {
+      setExporting(null);
+    }
+  }
+
   async function onRemove(libraryId: string): Promise<void> {
     await runTask(
       async () => {
@@ -718,9 +738,25 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
           <h1>Dance Library</h1>
           <p className="lede">Videos stay where they are. This catalog stores references only.</p>
         </div>
-        <button type="button" onClick={() => void onAdd()} disabled={busy}>
-          Add folder
-        </button>
+        <div className="topbar-actions">
+          <button
+            type="button"
+            onClick={() => void onExport('csv')}
+            disabled={busy || Boolean(exporting)}
+          >
+            {exporting === 'csv' ? 'Exporting CSV…' : 'Export CSV…'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void onExport('json')}
+            disabled={busy || Boolean(exporting)}
+          >
+            {exporting === 'json' ? 'Exporting JSON…' : 'Export JSON…'}
+          </button>
+          <button type="button" onClick={() => void onAdd()} disabled={busy || Boolean(exporting)}>
+            Add folder
+          </button>
+        </div>
       </header>
       <div className="body">
         <aside className="sidebar">

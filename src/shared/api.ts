@@ -39,6 +39,7 @@ export const IpcChannels = {
   getManagedLibraryPath: 'copy-planner:library-path:get',
   setManagedLibraryPath: 'copy-planner:library-path:set',
   buildCopyDryRunPlan: 'copy-planner:build',
+  exportCatalog: 'catalog:export',
 } as const;
 
 export type DatabaseHealth = {
@@ -316,6 +317,9 @@ export type AddLibrariesResult = {
 };
 
 export type RemoveLibraryResult = { ok: true } | { ok: false; message: string };
+export type ExportFormat = 'csv' | 'json';
+export type ExportResult =
+  { status: 'cancelled' } | { status: 'exported'; path: string; videoCount: number };
 export type PlaybackSource =
   | { status: 'ready'; url: string; filename: string; location: string; frameRate?: number | null }
   | { status: 'offline'; label: string; labelKind: 'drive' | 'library' }
@@ -384,6 +388,8 @@ export type DanceLibraryApi = {
   setManagedLibraryPath: (folder: string) => Promise<string>;
   /** Read-only: computes destinations and space requirements; never copies media. */
   buildCopyDryRunPlan: () => Promise<CopyDryRunPlan>;
+  /** Opens a native save dialog and exports every video, including excluded videos. */
+  exportCatalog: (format: ExportFormat) => Promise<ExportResult>;
   onScanProgress: (listener: (progress: ScanProgress) => void) => () => void;
   getPlaybackSource: (videoId: string) => Promise<PlaybackSource>;
   listBookmarks: (videoId: string) => Promise<Bookmark[]>;
