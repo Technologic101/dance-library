@@ -196,7 +196,6 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         !event.altKey &&
         !event.repeat
       ) {
-        if (undoNoticeRef.current && !undoNoticeRef.current.canUndo) return;
         if (
           editorDirtyRef.current ||
           (target instanceof Element &&
@@ -409,6 +408,10 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   }
 
   async function rebuildPlan(): Promise<CopyDryRunPlan | null> {
+    if (scanBusyRef.current) {
+      if (mainViewRef.current === 'copy-plan') setCopyPlanPossiblyOutdated(true);
+      return null;
+    }
     const request = ++planRequestRef.current;
     try {
       const next = await api.buildCopyDryRunPlan();
@@ -430,16 +433,22 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     ++planRequestRef.current;
     setBusy(true);
     setLoadError(null);
+    let taskCompleted = false;
     try {
       await task();
+      taskCompleted = true;
       if (!options.importTask && !options.preserveImportSummary) setImportSummary(null);
       await reload();
       if (!options.importTask && mainViewRef.current === 'report') await refreshReport();
       else if (!options.importTask || mainViewRef.current === 'copy-plan')
         markPlanningViewsOutdated();
     } catch (caught) {
-      markVisibleReportOutdated();
-      markPlanningViewsOutdated();
+      if (!options.importTask || !taskCompleted) {
+        markVisibleReportOutdated();
+        markPlanningViewsOutdated();
+      } else if (mainViewRef.current === 'copy-plan') {
+        setCopyPlanPossiblyOutdated(true);
+      }
       setLoadError(messageOf(caught));
     } finally {
       setBusy(false);
@@ -447,11 +456,13 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   }
 
   async function onAdd(): Promise<void> {
-    clearNotice();
     await runTask(
       async () => {
         const result = await api.addLibraries();
-        if (result.added.length || result.scan) setImportSummary(null);
+        if (result.added.length || result.scan) {
+          clearNotice();
+          setImportSummary(null);
+        }
         setNotice(skippedMessage(result));
       },
       { preserveImportSummary: true },
@@ -494,9 +505,14 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         selectionAnchor.current = -1;
         selectionExtent.current = -1;
         setReportPossiblyOutdated(false);
-        if (editingIdsRef.current) {
+        if (editingIdsRef.current || mainViewRef.current === 'copy-plan') {
           setImportedReportReady(true);
-          setNotice('Takeout import complete.');
+          const incomplete = result.scan.errors || result.scan.offline;
+          setNotice(
+            incomplete
+              ? `Takeout import complete with ${result.scan.errors} errors and ${result.scan.offline} offline folders. Open the report for details.`
+              : 'Takeout import complete.',
+          );
         } else {
           setImportedReportReady(false);
           setMainView('report');
@@ -529,12 +545,15 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   }
 
   async function onOpenReport(): Promise<void> {
+    const preserveImportSummary = importedReportReady;
     setBusy(true);
     setLoadError(null);
-    clearNotice();
+    setNotice(null);
+    setImportedReportReady(false);
+    if (mainViewRef.current === 'report' && reportRef.current) setReportPossiblyOutdated(true);
     try {
       setReport(await api.getConsolidationReport());
-      setImportSummary(null);
+      if (!preserveImportSummary) setImportSummary(null);
       setSelected(new Set());
       selectionAnchor.current = -1;
       selectionExtent.current = -1;
@@ -567,11 +586,13 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   }
 
   async function onRemove(libraryId: string): Promise<void> {
-    clearNotice();
     await runTask(
       async () => {
         const result = await api.removeLibrary(libraryId);
-        if (result.ok) setImportSummary(null);
+        if (result.ok) {
+          clearNotice();
+          setImportSummary(null);
+        }
         if (!result.ok && result.message !== 'Cancelled.') setNotice(result.message);
       },
       { preserveImportSummary: true },
@@ -663,9 +684,9 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         token: result.undoToken,
         undoDescription: result.undoDescription,
       });
+      if (currentEditingIds) setEditorVersion((value) => value + 1);
       try {
         await reload(currentEditingIds ?? [...currentSelected]);
-        if (currentEditingIds) setEditorVersion((value) => value + 1);
         if (mainViewRef.current === 'report') {
           await refreshReport();
         }
@@ -811,7 +832,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
                     ref={importedReportButtonRef}
                     type="button"
                     onClick={() => void showImportedReport()}
-                    disabled={Boolean(editingIds)}
+                    disabled={busy || Boolean(editingIds)}
                   >
                     Open report
                   </button>
@@ -1170,8 +1191,11 @@ function ConsolidationReportView({
   onClose: () => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const focusedVersionRef = useRef(-1);
   useEffect(() => {
-    if (!dialogOpen) headingRef.current?.focus();
+    if (dialogOpen || focusedVersionRef.current === focusVersion) return;
+    focusedVersionRef.current = focusVersion;
+    headingRef.current?.focus();
   }, [dialogOpen, focusVersion]);
   const incomplete = Boolean(
     importSummary && (importSummary.scan.errors || importSummary.scan.offline),
@@ -1287,6 +1311,7 @@ function CopyPlanView({
     if (!dialogOpen) headingRef.current?.focus();
   }, [dialogOpen]);
   useEffect(() => setFolder(plan.libraryPath), [plan.libraryPath]);
+  useEffect(() => setRebuildError(null), [busy, plan]);
 
   async function changeFolder(): Promise<void> {
     setChanging(true);
@@ -1377,7 +1402,6 @@ function CopyPlanView({
       {rebuildError ? <p role="alert">{rebuildError}</p> : null}
       <section
         className={`copy-plan-summary${plan.candidates.length > 0 && !plan.hasEnoughSpace ? ' report-stale' : ''}`}
-        aria-label="Plan totals"
       >
         <p role="status" aria-label="Plan totals">
           <strong>
@@ -1472,6 +1496,9 @@ function formatBytes(bytes: number): string {
 
 function ReportItem({ item, unverified }: { item: ConsolidationItem; unverified: boolean }) {
   const copyNeedUnknown = item.wouldNeedCopying === null;
+  const unmentionedSources = item.unverifiedSources.filter(
+    (source) => !(copyNeedUnknown && source === 'drive' && !unverified),
+  );
   return (
     <li>
       <strong>{item.title}</strong>
@@ -1483,16 +1510,10 @@ function ReportItem({ item, unverified }: { item: ConsolidationItem; unverified:
             : 'Copy need unknown — identity is unverified.'}
         </p>
       ) : null}
-      {!unverified &&
-      item.hasUnverifiedCopies &&
-      !(
-        copyNeedUnknown &&
-        item.unverifiedSources.length === 1 &&
-        item.unverifiedSources[0] === 'drive'
-      ) ? (
+      {!unverified && item.hasUnverifiedCopies && unmentionedSources.length ? (
         <p className="unverified-hint">
-          Also has an unverified{' '}
-          {item.unverifiedSources.join(' and ').replace('takeout', 'Takeout')} copy.
+          Also has an unverified {unmentionedSources.join(' and ').replace('takeout', 'Takeout')}{' '}
+          copy.
         </p>
       ) : null}
     </li>

@@ -842,6 +842,61 @@ describe('App', () => {
     expect(screen.getByText(/This plan may be out of date/)).toBeTruthy();
   });
 
+  it('keeps a plan stale when a scan starts during a pending folder change', async () => {
+    const pathChange = deferred<string>();
+    const scan = deferred<Awaited<ReturnType<DanceLibraryApi['scanLibrary']>>>();
+    const build = deferred<CopyDryRunPlan>();
+    const buildCopyDryRunPlan = vi
+      .fn<NonNullable<typeof window.danceLibrary>['buildCopyDryRunPlan']>()
+      .mockResolvedValueOnce(copyPlan)
+      .mockImplementationOnce(() => build.promise);
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan,
+      setManagedLibraryPath: () => pathChange.promise,
+      scanLibrary: () => scan.promise,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+    const input = await screen.findByLabelText('Folder path');
+    fireEvent.change(input, { target: { value: '/new/library' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Change folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rescan dance' }));
+    pathChange.resolve('/new/library');
+    await act(async () => pathChange.promise);
+    scan.resolve({
+      libraries: 1,
+      discovered: 1,
+      added: 0,
+      updated: 0,
+      unchanged: 1,
+      linked: 0,
+      missing: 0,
+      offline: 0,
+      errors: 0,
+    });
+    await act(async () => scan.promise);
+
+    expect(buildCopyDryRunPlan).toHaveBeenCalledOnce();
+    expect(screen.getByText(/This plan may be out of date/)).toBeTruthy();
+  });
+
+  it('marks the copy plan stale when an import finishes there', async () => {
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      buildCopyDryRunPlan: async () => copyPlan,
+      importTakeout: async () => takeoutResult,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open consolidation report' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review copy plan' }));
+    await screen.findByRole('heading', { name: 'Copy plan review' });
+    fireEvent.click(screen.getByRole('button', { name: 'Import Takeout folder' }));
+
+    expect(await screen.findByText(/This plan may be out of date/)).toBeTruthy();
+  });
+
   it('ignores an older rebuild failure after a newer rebuild succeeds', async () => {
     const older = deferred<CopyDryRunPlan>();
     const newer = { ...copyPlan, libraryPath: '/newest', candidates: [] };
@@ -1110,6 +1165,50 @@ describe('App', () => {
     expect(getConsolidationReport).toHaveBeenCalledOnce();
   });
 
+  it('keeps an incomplete deferred import visible after a cancelled add', async () => {
+    let finishImport!: (value: TakeoutImportResult) => void;
+    api({
+      importTakeout: () => new Promise((resolve) => (finishImport = resolve)),
+      addLibraries: async () => ({ added: [], skipped: [], scan: null }),
+      getConsolidationReport: async () => consolidationReport,
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import Takeout folder' }));
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    await openEditorAfterSelection();
+    await act(async () =>
+      finishImport({
+        ...takeoutResult,
+        scan: { ...takeoutResult.scan, errors: 2, offline: 1 },
+      }),
+    );
+    expect(screen.getByText(/2 errors and 1 offline folders/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
+    expect(screen.getByRole('button', { name: 'Open report' })).toBeTruthy();
+    const open = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Open consolidation report',
+    });
+    await waitFor(() => expect(open.disabled).toBe(false));
+    fireEvent.click(open);
+    expect(await screen.findByText(/Import summary:/)).toBeTruthy();
+    expect(screen.getByText(/2 errors · 1 offline/)).toBeTruthy();
+  });
+
+  it('keeps a successful import report fresh when the catalog reload fails', async () => {
+    const listVideos = vi
+      .fn<NonNullable<typeof window.danceLibrary>['listVideos']>()
+      .mockResolvedValueOnce({ items: [present, missing], total: 2 })
+      .mockRejectedValueOnce(new Error('Catalog reload failed'));
+    api({ listVideos, importTakeout: async () => takeoutResult });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Import Takeout folder' }));
+
+    expect(await screen.findByText(/Import summary: 1 files found/)).toBeTruthy();
+    expect((await screen.findByRole('alert')).textContent).toContain('Catalog reload failed');
+    expect(screen.queryByText('Report data may be out of date.')).toBeNull();
+  });
+
   it('refetches a deferred import report after saving an edit', async () => {
     let finishImport!: (value: TakeoutImportResult) => void;
     const refreshed = {
@@ -1223,6 +1322,55 @@ describe('App', () => {
     await waitFor(() => expect(document.activeElement).toBe(open));
   });
 
+  it('keeps focus on a playlist entry when its player closes over an open report', async () => {
+    const entry = {
+      id: 'entry-1',
+      playlistId: 'playlist-1',
+      position: 0,
+      videoId: 'vid-1',
+      loopA: null,
+      loopB: null,
+      speed: null,
+      title: 'Playlist lesson',
+      available: 1,
+    };
+    api({
+      getConsolidationReport: async () => consolidationReport,
+      listPlaylists: async () => [
+        { id: 'playlist-1', name: 'Practice', createdAt: 'x', updatedAt: 'x' },
+      ],
+      listPlaylistEntries: async () => [entry],
+    });
+    render(<App />);
+    fireEvent.change(await screen.findByRole('combobox', { name: /Playlist/ }), {
+      target: { value: 'playlist-1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Open consolidation report' }));
+    const heading = await screen.findByRole('heading', { name: 'Consolidation report' });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    const opener = await screen.findByRole('button', { name: 'Playlist lesson' });
+    opener.focus();
+    fireEvent.click(opener);
+    await screen.findByRole('dialog', { name: 'Practice Playlist lesson' });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
+  it('focuses a newly opened import report after playback finishes', async () => {
+    let finishImport!: (value: TakeoutImportResult) => void;
+    api({ importTakeout: () => new Promise((resolve) => (finishImport = resolve)) });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select lesson-basic.mp4' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    await screen.findByRole('dialog', { name: 'Practice lesson-basic.mp4' });
+    fireEvent.click(screen.getByRole('button', { name: 'Import Takeout folder' }));
+    await act(async () => finishImport(takeoutResult));
+    const heading = await screen.findByRole('heading', { name: 'Consolidation report' });
+    expect(document.activeElement).not.toBe(heading);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+
   it('returns focus to the catalog heading when the report opener is disabled', async () => {
     let finishScan!: () => void;
     api({
@@ -1292,7 +1440,7 @@ describe('App', () => {
     expect(screen.getByText('Report data may be out of date.')).toBeTruthy();
     expect((await screen.findByRole('alert')).textContent).toContain('Undo report refresh failed');
     fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
-    expect(undoLastEdit).toHaveBeenCalledOnce();
+    expect(undoLastEdit).toHaveBeenCalledTimes(2);
   });
 
   it('handles report load failure, import cancel, busy buttons, and empty buckets', async () => {
