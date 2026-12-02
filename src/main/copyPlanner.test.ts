@@ -127,6 +127,7 @@ describe('copy dry-run planner', () => {
       {
         ...io,
         isFile: () => true,
+        isReadable: () => true,
         stat: () => ({ size: source.size, mtimeNs: '0' }),
       },
       [path.dirname(relocated)],
@@ -288,6 +289,53 @@ describe('copy dry-run planner', () => {
       sizeBytes: fs.statSync(source.file).size,
     });
     expect(fullHashCalls).toBe(0);
+  });
+
+  it('plans an unchanged stored-hash source with the scanner mtime format', async () => {
+    const { root, db, planner } = setup();
+    const source = addVideo(db, root, { id: 'mtime-unchanged', content: 'same bytes' });
+    const scanned = fs.statSync(source.file, { bigint: true });
+    db.prepare(`UPDATE video_locations SET mtime_ns = ? WHERE video_id = ?`).run(
+      scanned.mtimeNs.toString(),
+      'mtime-unchanged',
+    );
+
+    const plan = await planner.buildPlan();
+    expect(plan.candidates[0]?.videoId).toBe('mtime-unchanged');
+    expect(plan.skips).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'uses the default read probe to skip a chmod-unreadable source',
+    async () => {
+      const { root, db, planner } = setup();
+      const source = addVideo(db, root, { id: 'chmod-denied', content: 'locked' });
+      fs.chmodSync(source.file, 0o000);
+      try {
+        await expect(planner.buildPlan()).resolves.toMatchObject({
+          candidates: [],
+          skips: [{ videoId: 'chmod-denied', reason: 'source-unavailable' }],
+          totalBytes: 0,
+        });
+      } finally {
+        fs.chmodSync(source.file, 0o600);
+      }
+    },
+  );
+
+  it('skips a source that can be statted but cannot be read', async () => {
+    const { root, db, io } = setup();
+    const source = addVideo(db, root, { id: 'read-denied', content: 'locked' });
+    const planner = createCopyPlanner(db, root, {
+      ...io,
+      isReadable: (file) => file !== source.file,
+    });
+
+    await expect(planner.buildPlan()).resolves.toMatchObject({
+      candidates: [],
+      skips: [{ videoId: 'read-denied', reason: 'source-unavailable' }],
+      totalBytes: 0,
+    });
   });
 
   it('skips a stored-hash source when its stored mtime no longer matches', async () => {

@@ -6,6 +6,9 @@ import type {
   CatalogFacets,
   ConsolidationItem,
   ConsolidationReport,
+  CopyDryRunPlan,
+  CopyPlanItem,
+  CopyPlanReason,
   DanceLibraryApi,
   LibrarySummary,
   PlaylistEntry,
@@ -32,7 +35,7 @@ import { Playlists } from './Playlists';
 
 type ViewMode = 'grid' | 'list';
 type CatalogView = 'library' | 'excluded';
-type MainView = 'catalog' | 'report';
+type MainView = 'catalog' | 'report' | 'copy-plan';
 
 export function App() {
   const api = window.danceLibrary;
@@ -67,6 +70,8 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   const [catalogView, setCatalogView] = useState<CatalogView>('library');
   const [mainView, setMainView] = useState<MainView>('catalog');
   const [report, setReport] = useState<ConsolidationReport | null>(null);
+  const [copyPlan, setCopyPlan] = useState<CopyDryRunPlan | null>(null);
+  const [copyPlanPossiblyOutdated, setCopyPlanPossiblyOutdated] = useState(false);
   const [importSummary, setImportSummary] = useState<Pick<
     TakeoutImportResult,
     'scan' | 'sidecarsRead' | 'albumReferences'
@@ -104,6 +109,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   const openReportButtonRef = useRef<HTMLButtonElement>(null);
   const importedReportButtonRef = useRef<HTMLButtonElement>(null);
   const reportOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const copyPlanOpenerRef = useRef<HTMLButtonElement | null>(null);
   const catalogHeadingRef = useRef<HTMLHeadingElement>(null);
   const focusEditNoticeRef = useRef(false);
   const scanBusyRef = useRef(false);
@@ -116,6 +122,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
   const mainViewRef = useRef(mainView);
   const reportRef = useRef(report);
   const importedReportReadyRef = useRef(importedReportReady);
+  const planRequestRef = useRef(0);
   scanBusyRef.current = busy;
   undoBusyRef.current = undoBusy;
   videosRef.current = videos;
@@ -201,7 +208,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         void undoEdit();
         return;
       }
-      if (mainView === 'report') return;
+      if (mainView !== 'catalog') return;
       if (editingIdsRef.current || (target instanceof Element && target.closest('.detail-panel')))
         return;
       if (
@@ -396,10 +403,31 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
     if (mainViewRef.current === 'report' && reportRef.current) setReportPossiblyOutdated(true);
   }
 
+  function markPlanningViewsOutdated(): void {
+    if (reportRef.current) setReportPossiblyOutdated(true);
+    if (mainViewRef.current === 'copy-plan') setCopyPlanPossiblyOutdated(true);
+  }
+
+  async function rebuildPlan(): Promise<CopyDryRunPlan | null> {
+    const request = ++planRequestRef.current;
+    try {
+      const next = await api.buildCopyDryRunPlan();
+      if (request !== planRequestRef.current) return null;
+      setCopyPlan(next);
+      setCopyPlanPossiblyOutdated(false);
+      return next;
+    } catch (caught) {
+      if (request !== planRequestRef.current) return null;
+      if (mainViewRef.current === 'copy-plan') setCopyPlanPossiblyOutdated(true);
+      throw caught;
+    }
+  }
+
   async function runTask(
     task: () => Promise<void>,
     options: { importTask?: boolean; preserveImportSummary?: boolean } = {},
   ): Promise<void> {
+    ++planRequestRef.current;
     setBusy(true);
     setLoadError(null);
     try {
@@ -407,8 +435,11 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
       if (!options.importTask && !options.preserveImportSummary) setImportSummary(null);
       await reload();
       if (!options.importTask && mainViewRef.current === 'report') await refreshReport();
+      else if (!options.importTask || mainViewRef.current === 'copy-plan')
+        markPlanningViewsOutdated();
     } catch (caught) {
       markVisibleReportOutdated();
+      markPlanningViewsOutdated();
       setLoadError(messageOf(caught));
     } finally {
       setBusy(false);
@@ -512,6 +543,23 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
       setReportFocusVersion((value) => value + 1);
     } catch (caught) {
       markVisibleReportOutdated();
+      setLoadError(messageOf(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onOpenCopyPlan(): Promise<void> {
+    setBusy(true);
+    setLoadError(null);
+    try {
+      const plan = await rebuildPlan();
+      if (!plan) return;
+      setSelected(new Set());
+      selectionAnchor.current = -1;
+      selectionExtent.current = -1;
+      setMainView('copy-plan');
+    } catch (caught) {
       setLoadError(messageOf(caught));
     } finally {
       setBusy(false);
@@ -722,7 +770,7 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
           </section>
           <Playlists
             api={api}
-            selectedIds={mainView === 'report' ? [] : [...selected]}
+            selectedIds={mainView !== 'catalog' ? [] : [...selected]}
             refreshToken={playlistRefresh}
             onPlay={(entry, entries) => {
               setPlayingPlaylist({ entries, index: entries.indexOf(entry) });
@@ -732,8 +780,14 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
         </aside>
         <main
           className="catalog"
-          aria-label={mainView === 'report' ? undefined : 'Videos'}
-          aria-labelledby={mainView === 'report' ? 'report-heading' : undefined}
+          aria-label={mainView === 'catalog' ? 'Videos' : undefined}
+          aria-labelledby={
+            mainView === 'report'
+              ? 'report-heading'
+              : mainView === 'copy-plan'
+                ? 'copy-plan-heading'
+                : undefined
+          }
         >
           {progress ? (
             <div className="scan">
@@ -796,6 +850,11 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
               possiblyOutdated={reportPossiblyOutdated}
               focusVersion={reportFocusVersion}
               dialogOpen={Boolean(editingIds || playing)}
+              busy={busy}
+              onOpenCopyPlan={onOpenCopyPlan}
+              onCopyPlanOpener={(button) => {
+                if (button) copyPlanOpenerRef.current = button;
+              }}
               onClose={() => {
                 setMainView('catalog');
                 queueMicrotask(() => {
@@ -803,6 +862,34 @@ function LibraryScreen({ api }: { api: DanceLibraryApi }) {
                   if (opener && !opener.disabled) opener.focus();
                   else catalogHeadingRef.current?.focus();
                 });
+              }}
+            />
+          ) : mainView === 'copy-plan' && copyPlan ? (
+            <CopyPlanView
+              api={api}
+              plan={copyPlan}
+              busy={busy}
+              titles={
+                new Map(
+                  report
+                    ? [
+                        ...report.both,
+                        ...report.driveOnly,
+                        ...report.googleOnly,
+                        ...report.unverified,
+                      ].map((item) => [item.videoId, item.title])
+                    : [],
+                )
+              }
+              dialogOpen={Boolean(editingIds || playing)}
+              possiblyOutdated={copyPlanPossiblyOutdated}
+              onRebuild={rebuildPlan}
+              onClose={() => {
+                setMainView(report ? 'report' : 'catalog');
+                setTimeout(() => {
+                  if (report) copyPlanOpenerRef.current?.focus();
+                  else catalogHeadingRef.current?.focus();
+                }, 0);
               }}
             />
           ) : (
@@ -1067,6 +1154,9 @@ function ConsolidationReportView({
   possiblyOutdated,
   focusVersion,
   dialogOpen,
+  busy,
+  onOpenCopyPlan,
+  onCopyPlanOpener,
   onClose,
 }: {
   report: ConsolidationReport;
@@ -1074,6 +1164,9 @@ function ConsolidationReportView({
   possiblyOutdated: boolean;
   focusVersion: number;
   dialogOpen: boolean;
+  busy: boolean;
+  onOpenCopyPlan: () => Promise<void>;
+  onCopyPlanOpener: (button: HTMLButtonElement | null) => void;
   onClose: () => void;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -1092,9 +1185,19 @@ function ConsolidationReportView({
           </h2>
           <p className="report-intro">Report only. No files are copied or changed.</p>
         </div>
-        <button type="button" onClick={onClose}>
-          Back to videos
-        </button>
+        <div className="report-actions">
+          <button
+            ref={onCopyPlanOpener}
+            type="button"
+            onClick={() => void onOpenCopyPlan()}
+            disabled={busy || dialogOpen}
+          >
+            Review copy plan
+          </button>
+          <button type="button" onClick={onClose}>
+            Back to videos
+          </button>
+        </div>
       </div>
       {possiblyOutdated ? (
         <p className="report-stale" role="status">
@@ -1143,6 +1246,228 @@ function ConsolidationReportView({
       </div>
     </div>
   );
+}
+
+const copyReasonLabels: Record<CopyPlanReason, string> = {
+  'google-only': 'Only a verified Google Takeout copy is available.',
+  'temp-only': 'Verified copies are only in Downloads, Desktop, or temporary storage.',
+  'verified-durable-copy': 'A verified durable copy already exists.',
+  'identical-destination': 'Identical content is already at the planned destination.',
+  'identical-verified-copy': 'An identical verified copy is already in the managed library.',
+  'verification-unknown': 'Identity could not be verified; this clip is not ready to copy.',
+  'source-unavailable': 'The source is offline or unreadable; this clip is not ready to copy.',
+};
+
+function CopyPlanView({
+  api,
+  plan,
+  busy,
+  titles,
+  dialogOpen,
+  possiblyOutdated,
+  onRebuild,
+  onClose,
+}: {
+  api: DanceLibraryApi;
+  plan: CopyDryRunPlan;
+  busy: boolean;
+  titles: ReadonlyMap<string, string>;
+  dialogOpen: boolean;
+  possiblyOutdated: boolean;
+  onRebuild: () => Promise<CopyDryRunPlan | null>;
+  onClose: () => void;
+}) {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const changeFolderButtonRef = useRef<HTMLButtonElement>(null);
+  const [folder, setFolder] = useState(plan.libraryPath);
+  const [changing, setChanging] = useState(false);
+  const [pathError, setPathError] = useState<string | null>(null);
+  const [rebuildError, setRebuildError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!dialogOpen) headingRef.current?.focus();
+  }, [dialogOpen]);
+  useEffect(() => setFolder(plan.libraryPath), [plan.libraryPath]);
+
+  async function changeFolder(): Promise<void> {
+    setChanging(true);
+    setPathError(null);
+    setRebuildError(null);
+    try {
+      const resolved = await api.setManagedLibraryPath(folder);
+      setFolder(resolved);
+      try {
+        await onRebuild();
+      } catch (caught) {
+        setRebuildError(messageOf(caught));
+      }
+    } catch (caught) {
+      setPathError(messageOf(caught));
+    } finally {
+      setChanging(false);
+      setTimeout(() => changeFolderButtonRef.current?.focus(), 0);
+    }
+  }
+
+  async function rebuildDisplayedPlan(): Promise<void> {
+    setRebuildError(null);
+    try {
+      await onRebuild();
+    } catch (caught) {
+      setRebuildError(messageOf(caught));
+    }
+  }
+
+  const enoughSpaceMessage =
+    plan.candidates.length === 0
+      ? 'Nothing needs copying.'
+      : plan.freeBytes == null
+        ? 'Free space is unknown. Space must be checked before copying can be offered.'
+        : plan.hasEnoughSpace
+          ? 'Enough space is available, including 100 MiB of safety headroom.'
+          : 'Not enough space. The plan requires its copy total plus 100 MiB of safety headroom.';
+  return (
+    <div className="consolidation-report copy-plan">
+      <div className="catalog-head">
+        <div>
+          <h2 ref={headingRef} tabIndex={-1} id="copy-plan-heading">
+            Copy plan review
+          </h2>
+          <p className="report-intro">Review only. Copying will be added in a later step.</p>
+        </div>
+        <button type="button" onClick={onClose}>
+          Back to report
+        </button>
+      </div>
+      <section className="copy-plan-library" aria-labelledby="copy-plan-library-heading">
+        <h3 id="copy-plan-library-heading">Managed library folder</h3>
+        <p>Future approved copies will go into this folder.</p>
+        <p className="file-path">Plan built for: {plan.libraryPath}</p>
+        <form
+          className="copy-plan-path"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void changeFolder();
+          }}
+        >
+          <label htmlFor="managed-library-path">Folder path</label>
+          <input
+            id="managed-library-path"
+            value={folder}
+            onChange={(event) => setFolder(event.target.value)}
+            disabled={busy || changing}
+          />
+          <button ref={changeFolderButtonRef} type="submit" disabled={busy || changing}>
+            {changing ? 'Changing folder…' : 'Change folder'}
+          </button>
+        </form>
+        {pathError ? <p role="alert">{pathError}</p> : null}
+      </section>
+      {possiblyOutdated ? (
+        <p className="report-stale" role="status">
+          This plan may be out of date.{' '}
+          <button
+            type="button"
+            disabled={busy || changing}
+            onClick={() => void rebuildDisplayedPlan()}
+          >
+            Rebuild plan
+          </button>
+        </p>
+      ) : null}
+      {rebuildError ? <p role="alert">{rebuildError}</p> : null}
+      <section
+        className={`copy-plan-summary${plan.candidates.length > 0 && !plan.hasEnoughSpace ? ' report-stale' : ''}`}
+        aria-label="Plan totals"
+      >
+        <p role="status" aria-label="Plan totals">
+          <strong>
+            {plan.candidates.length} {plan.candidates.length === 1 ? 'clip' : 'clips'}
+          </strong>{' '}
+          would be copied · {formatBytes(plan.totalBytes)} total
+        </p>
+        <p>Free space: {plan.freeBytes == null ? 'Unknown' : formatBytes(plan.freeBytes)}</p>
+        <p>{enoughSpaceMessage}</p>
+      </section>
+      <div className="report-buckets">
+        <CopyPlanBucket
+          title="Would be copied"
+          items={plan.candidates}
+          titles={titles}
+          empty="No clips need copying. The plan is complete."
+        />
+        <CopyPlanBucket
+          title="Skipped"
+          items={plan.skips}
+          titles={titles}
+          empty="No clips were skipped."
+          skipped
+        />
+      </div>
+    </div>
+  );
+}
+
+function CopyPlanBucket({
+  title,
+  items,
+  titles,
+  empty,
+  skipped = false,
+}: {
+  title: string;
+  items: CopyPlanItem[];
+  titles: ReadonlyMap<string, string>;
+  empty: string;
+  skipped?: boolean;
+}) {
+  const id = `copy-plan-${skipped ? 'skips' : 'candidates'}`;
+  return (
+    <section className={`report-bucket${skipped ? ' report-unverified' : ''}`} aria-labelledby={id}>
+      <h3 id={id}>
+        {title} <span className="report-count">{items.length}</span>
+      </h3>
+      {items.length ? (
+        <ul>
+          {items.map((item) => (
+            <li key={item.videoId}>
+              <strong>{titles.get(item.videoId) ?? fileName(item.sourcePath)}</strong>
+              <p>
+                Source: <span className="file-path">{item.sourcePath}</span>
+              </p>
+              <p>
+                Planned destination: <span className="file-path">{item.plannedDestination}</span>
+              </p>
+              <p>Size: {formatBytes(item.sizeBytes)}</p>
+              <p>{copyReasonLabels[item.reason]}</p>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="empty">{empty}</p>
+      )}
+    </section>
+  );
+}
+
+function fileName(value: string): string {
+  return value.split(/[\\/]/).at(-1) || value;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+  let value = bytes / 1024;
+  let unit = units[0]!;
+  for (let index = 1; value >= 1024 && index < units.length; index += 1) {
+    value /= 1024;
+    unit = units[index]!;
+  }
+  const decimals = value >= 10 ? 1 : 2;
+  if (Number(value.toFixed(decimals)) >= 1024 && unit !== units.at(-1)) {
+    value /= 1024;
+    unit = units[units.indexOf(unit) + 1]!;
+  }
+  return `${value.toFixed(value >= 10 ? 1 : 2)} ${unit}`;
 }
 
 function ReportItem({ item, unverified }: { item: ConsolidationItem; unverified: boolean }) {
