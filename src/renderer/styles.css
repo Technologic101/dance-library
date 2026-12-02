@@ -202,6 +202,13 @@ footer {
   border-bottom: 1px solid #3a312c;
 }
 
+.topbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  justify-content: flex-end;
+}
+
 h1,
 h2,
 h3 {

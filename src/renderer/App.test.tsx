@@ -348,6 +348,11 @@ function api(overrides: Partial<NonNullable<typeof window.danceLibrary>> = {}) {
       freeBytes: 1_000_000,
       hasEnoughSpace: true,
     }),
+    exportCatalog: async (format) => ({
+      status: 'exported',
+      path: `/tmp/catalog.${format}`,
+      videoCount: 2,
+    }),
     onScanProgress: () => () => {},
     getPlaybackSource: async () => ({
       status: 'ready' as const,
@@ -409,6 +414,24 @@ beforeEach(() => {
 });
 
 describe('App', () => {
+  it('offers CSV and JSON export and reports a completed export', async () => {
+    const exportCatalog = vi.fn(async () => ({
+      status: 'exported' as const,
+      path: '/tmp/dance-library.json',
+      videoCount: 2,
+    }));
+    api({ exportCatalog });
+    render(<App />);
+
+    const csvButton = (await screen.findByRole('button', {
+      name: 'Export CSV…',
+    })) as HTMLButtonElement;
+    expect(csvButton.disabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Export JSON…' }));
+    expect(exportCatalog).toHaveBeenCalledWith('json');
+    expect(await screen.findByText(/Exported 2 videos to \/tmp\/dance-library.json/)).toBeTruthy();
+  });
+
   it('imports a Takeout folder, shows scan progress, and opens all report buckets', async () => {
     let progressListener:
       | ((
