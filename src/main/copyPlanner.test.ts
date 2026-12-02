@@ -118,13 +118,17 @@ describe('copy dry-run planner', () => {
 
   it('agrees with the report for a relocated temporary root', async () => {
     const { root, db, io } = setup();
-    addVideo(db, root, { id: 'relocated', kind: 'folder' });
+    const source = addVideo(db, root, { id: 'relocated', kind: 'folder' });
     const relocated = path.join(path.parse(root).root, 'Relocated Downloads', 'relocated.mp4');
     db.prepare(`UPDATE video_locations SET path = ? WHERE video_id = 'relocated'`).run(relocated);
     const planner = createCopyPlanner(
       db,
       root,
-      { ...io, isFile: () => true, readable: async () => undefined },
+      {
+        ...io,
+        isFile: () => true,
+        stat: () => ({ size: source.size, mtimeNs: '0' }),
+      },
       [path.dirname(relocated)],
     );
     expect((await planner.buildPlan()).candidates[0]?.reason).toBe('temp-only');
@@ -155,7 +159,12 @@ describe('copy dry-run planner', () => {
        VALUES ('online-location','offline-relocated','online-takeout',?,?,?,?,'present',1,'takeout','now','now')`,
     ).run(online, online.toLowerCase(), 'offline.mp4', fs.statSync(online).size);
     const tempRoots = [path.dirname(relocated)];
-    const planner = createCopyPlanner(db, root, io, tempRoots);
+    const planner = createCopyPlanner(
+      db,
+      root,
+      { ...io, stat: () => ({ size: drive.size, mtimeNs: '0' }) },
+      tempRoots,
+    );
 
     expect((await planner.buildPlan()).candidates[0]?.reason).toBe('temp-only');
     expect(consolidationReport(db, tempRoots).both[0]?.wouldNeedCopying).toBe(true);
@@ -251,12 +260,14 @@ describe('copy dry-run planner', () => {
     db.prepare(`UPDATE libraries SET availability = 'online' WHERE id = ?`).run(source.libraryId);
     const unreadable = createCopyPlanner(db, root, {
       ...io,
-      readable: async () => Promise.reject(new Error('EACCES')),
+      stat: () => {
+        throw new Error('EACCES');
+      },
     });
     expect((await unreadable.buildPlan()).skips[0]?.reason).toBe('source-unavailable');
   });
 
-  it('does not fully hash a stored-hash source and skips a changed readable source', async () => {
+  it('does not fully hash a stored-hash source and skips a source changed since scanning', async () => {
     const { root, db, io } = setup();
     const source = addVideo(db, root, { id: 'stored', content: 'stored bytes' });
     let fullHashCalls = 0;
@@ -270,11 +281,26 @@ describe('copy dry-run planner', () => {
     expect((await planner.buildPlan()).candidates).toHaveLength(1);
     expect(fullHashCalls).toBe(0);
 
-    const changed = createCopyPlanner(db, root, {
-      ...io,
-      readable: async (file) => (file === source.file ? 'different-hash' : undefined),
+    fs.writeFileSync(source.file, 'changed contents with a different size');
+    const changedPlan = await planner.buildPlan();
+    expect(changedPlan.skips[0]).toMatchObject({
+      reason: 'verification-unknown',
+      sizeBytes: fs.statSync(source.file).size,
     });
-    expect((await changed.buildPlan()).skips[0]?.reason).toBe('verification-unknown');
+    expect(fullHashCalls).toBe(0);
+  });
+
+  it('skips a stored-hash source when its stored mtime no longer matches', async () => {
+    const { root, db, planner } = setup();
+    const source = addVideo(db, root, { id: 'mtime-changed', content: 'same-size' });
+    const scanned = fs.statSync(source.file, { bigint: true });
+    db.prepare(`UPDATE video_locations SET mtime_ns = ? WHERE video_id = ?`).run(
+      scanned.mtimeNs.toString(),
+      'mtime-changed',
+    );
+    fs.utimesSync(source.file, new Date(), new Date(Date.now() + 10_000));
+
+    expect((await planner.buildPlan()).skips[0]?.reason).toBe('verification-unknown');
   });
 
   it('returns an unavailable-space plan when a saved managed folder is missing', async () => {
@@ -327,7 +353,12 @@ describe('copy dry-run planner', () => {
   });
 
   it('accepts a bounded local folder and rejects roots and Takeout overlap before mkdir', () => {
-    const { db, planner } = setup();
+    const { root, db, io } = setup();
+    const mkdirCalls: string[] = [];
+    const planner = createCopyPlanner(db, root, {
+      ...io,
+      mkdir: (folder) => mkdirCalls.push(folder),
+    });
     const local = fs.mkdtempSync(path.join(process.cwd(), '.managed-library-test-'));
     roots.push(local);
     expect(planner.setLibraryPath(local)).toBe(local);
@@ -340,8 +371,32 @@ describe('copy dry-run planner', () => {
       `INSERT INTO libraries (id,path,label,source_kind,created_at,updated_at) VALUES ('take','/Volumes/Takeout','t','takeout','now','now')`,
     ).run();
     expect(() => planner.setLibraryPath('/Volumes/Takeout/Managed')).toThrow(/overlap/);
-    expect(() => planner.setLibraryPath('/volumes/takeout/managed')).toThrow(/overlap/);
     expect(() => planner.setLibraryPath('/Volumes')).toThrow(/overlap/);
+    if (process.platform === 'darwin' || process.platform === 'win32')
+      expect(() => planner.setLibraryPath('/volumes/takeout/managed')).toThrow(/overlap/);
+    else
+      expect(planner.setLibraryPath('/volumes/takeout/managed')).toBe('/volumes/takeout/managed');
+    expect(mkdirCalls).not.toContain('/Volumes/Takeout/Managed');
+    expect(mkdirCalls).not.toContain('/Volumes');
+    if (process.platform !== 'linux') expect(mkdirCalls).not.toContain('/volumes/takeout/managed');
+  });
+
+  it('needs no free space when there are no copy candidates', async () => {
+    const { planner } = setup(0);
+    await expect(planner.buildPlan()).resolves.toMatchObject({
+      totalBytes: 0,
+      freeBytes: 0,
+      hasEnoughSpace: true,
+    });
+  });
+
+  it('keeps free-space headroom for a non-empty plan', async () => {
+    const { root, db, planner } = setup(100 * 1024 * 1024 + 3);
+    addVideo(db, root, { id: 'fit', content: '123' });
+    await expect(planner.buildPlan()).resolves.toMatchObject({
+      totalBytes: 3,
+      hasEnoughSpace: true,
+    });
   });
 
   it('rejects a managed path whose symlinked parent resolves into a Takeout', () => {

@@ -16,6 +16,7 @@ import {
 
 const SETTING_KEY = 'managed_library_path';
 const DEFAULT_YEAR = 'Unknown date';
+const FREE_SPACE_MARGIN_BYTES = 100 * 1024 * 1024;
 
 export type PlannerFs = {
   exists: (file: string) => boolean;
@@ -23,9 +24,8 @@ export type PlannerFs = {
   mkdir: (folder: string) => void;
   freeBytes: (folder: string) => Promise<number>;
   hashFile: (file: string) => Promise<string>;
-  readable?: (file: string) => Promise<string | void>;
+  stat?: (file: string) => { size: number; mtimeNs: string };
   isDirectory?: (folder: string) => boolean;
-  size?: (file: string) => number;
 };
 
 const defaultFs: PlannerFs = {
@@ -50,13 +50,9 @@ const defaultFs: PlannerFs = {
     for await (const chunk of stream) hash.update(chunk as Buffer);
     return hash.digest('hex');
   },
-  async readable(file) {
-    const handle = await fs.promises.open(file, 'r');
-    try {
-      await handle.read(Buffer.alloc(1), 0, 1, 0);
-    } finally {
-      await handle.close();
-    }
+  stat(file) {
+    const value = fs.statSync(file, { bigint: true });
+    return { size: Number(value.size), mtimeNs: value.mtimeNs.toString() };
   },
   isDirectory(folder) {
     try {
@@ -64,9 +60,6 @@ const defaultFs: PlannerFs = {
     } catch {
       return false;
     }
-  },
-  size(file) {
-    return fs.statSync(file).size;
   },
 };
 
@@ -82,6 +75,7 @@ type PlanRow = {
   sourceKind: 'folder' | 'takeout';
   identityVerified: number;
   locationSizeBytes: number | null;
+  locationMtimeNs: string | null;
   availability: 'online' | 'offline';
 };
 
@@ -162,7 +156,7 @@ export function createCopyPlanner(
         `SELECT v.id AS videoId, v.captured_at AS capturedAt, v.captured_at_source AS capturedAtSource, v.size_bytes AS sizeBytes,
          v.full_hash AS fullHash, vl.path AS sourcePath, vl.filename, vl.library_id AS libraryId,
          l.source_kind AS sourceKind, vl.identity_verified AS identityVerified,
-         vl.size_bytes AS locationSizeBytes, l.availability AS availability
+         vl.size_bytes AS locationSizeBytes, vl.mtime_ns AS locationMtimeNs, l.availability AS availability
        FROM videos v
        JOIN video_locations vl ON vl.video_id = v.id AND vl.presence = 'present'
        JOIN libraries l ON l.id = vl.library_id
@@ -185,16 +179,7 @@ export function createCopyPlanner(
       const source =
         verified.find((entry) => entry.availability === 'online' && io.isFile(entry.sourcePath)) ??
         first;
-      let sizeBytes: number;
-      try {
-        sizeBytes =
-          source.sizeBytes ??
-          source.locationSizeBytes ??
-          io.size?.(source.sourcePath) ??
-          fs.statSync(source.sourcePath).size;
-      } catch {
-        sizeBytes = 0;
-      }
+      let sizeBytes = source.locationSizeBytes ?? source.sizeBytes ?? 0;
       const baseDestination = destination(
         libraryPath,
         source.filename,
@@ -219,33 +204,43 @@ export function createCopyPlanner(
         skips.push(item(source, baseDestination, sizeBytes, 'verification-unknown'));
         continue;
       }
-      if (source.availability !== 'online' || !io.isFile(source.sourcePath) || sizeBytes <= 0) {
+      if (source.availability !== 'online' || !io.isFile(source.sourcePath)) {
         skips.push(item(source, baseDestination, sizeBytes, 'source-unavailable'));
+        continue;
+      }
+      let current: { size: number; mtimeNs: string };
+      try {
+        current = (io.stat ?? defaultFs.stat!)(source.sourcePath);
+        sizeBytes = current.size;
+      } catch {
+        skips.push(item(source, baseDestination, sizeBytes, 'source-unavailable'));
+        continue;
+      }
+      if (sizeBytes <= 0) {
+        skips.push(item(source, baseDestination, sizeBytes, 'source-unavailable'));
+        continue;
+      }
+      const storedSize = source.locationSizeBytes ?? source.sizeBytes;
+      if (
+        (storedSize != null && current.size !== storedSize) ||
+        (source.locationMtimeNs != null && current.mtimeNs !== source.locationMtimeNs)
+      ) {
+        skips.push(item(source, baseDestination, sizeBytes, 'verification-unknown'));
         continue;
       }
       let sourceHash: string;
       let planned: { path: string; identical: boolean };
       try {
+        // A future copy executor must hash again immediately before and after copying;
+        // this metadata check only makes the dry-run plan honest without re-hashing every file.
         if (source.fullHash != null) {
-          const currentHash = await (io.readable ?? defaultFs.readable!)(source.sourcePath);
-          if (currentHash != null && currentHash !== source.fullHash) {
-            skips.push(item(source, baseDestination, sizeBytes, 'verification-unknown'));
-            continue;
-          }
           sourceHash = source.fullHash;
         } else {
           sourceHash = await io.hashFile(source.sourcePath);
         }
         planned = await availableDestination(baseDestination, sourceHash, reserved, io);
       } catch {
-        skips.push(
-          item(
-            source,
-            baseDestination,
-            sizeBytes,
-            source.fullHash == null ? 'verification-unknown' : 'source-unavailable',
-          ),
-        );
+        skips.push(item(source, baseDestination, sizeBytes, 'source-unavailable'));
         continue;
       }
       if (planned.identical) {
@@ -272,7 +267,9 @@ export function createCopyPlanner(
       skips,
       totalBytes,
       freeBytes,
-      hasEnoughSpace: freeBytes != null && totalBytes < freeBytes,
+      hasEnoughSpace:
+        totalBytes === 0 ||
+        (freeBytes != null && totalBytes + FREE_SPACE_MARGIN_BYTES <= freeBytes),
     };
   }
 
