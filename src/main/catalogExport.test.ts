@@ -12,6 +12,12 @@ import {
 } from './catalogExport';
 
 const directories: string[] = [];
+let renameSpy: ReturnType<typeof vi.spyOn> | undefined;
+
+afterEach(() => {
+  renameSpy?.mockRestore();
+  renameSpy = undefined;
+});
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dance-library-export-'));
@@ -375,16 +381,15 @@ describe('catalog export', () => {
     const { db, root } = fixture();
     const destination = path.join(root, 'catalog.json');
     fs.writeFileSync(destination, 'old contents');
-    const rename = vi.spyOn(fs.promises, 'rename');
+    renameSpy = vi.spyOn(fs.promises, 'rename');
     await exportCatalog(db, destination, 'json');
-    expect(rename).toHaveBeenCalledTimes(1);
-    const [temporary, finalPath] = rename.mock.calls[0]!;
+    expect(renameSpy).toHaveBeenCalledTimes(1);
+    const [temporary, finalPath] = renameSpy.mock.calls[0]!;
     expect(finalPath).toBe(destination);
     expect(path.dirname(String(temporary))).toBe(path.dirname(destination));
     expect(temporary).not.toBe(destination);
     expect(fs.readFileSync(destination, 'utf8')).not.toBe('old contents');
     expect(fs.existsSync(temporary)).toBe(false);
-    rename.mockRestore();
     db.close();
   });
 });

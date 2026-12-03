@@ -202,8 +202,15 @@ export type VideoUpdate = VideoScalarPatch & {
   instructorIds?: string[];
   tagIds?: string[];
 };
-export type SuggestionField =
-  'style' | 'instructors' | 'level' | 'videoType' | 'tags' | 'eventName';
+export const suggestionFields = [
+  'style',
+  'instructors',
+  'level',
+  'videoType',
+  'tags',
+  'eventName',
+] as const;
+export type SuggestionField = (typeof suggestionFields)[number];
 export type CatalogSuggestion = {
   field: SuggestionField;
   value: string;

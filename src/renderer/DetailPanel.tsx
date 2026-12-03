@@ -13,6 +13,15 @@ import {
 
 type Values = Record<string, unknown>;
 
+const suggestionLabels: Record<CatalogSuggestion['field'], string> = {
+  style: 'Style',
+  instructors: 'Instructors',
+  level: 'Level',
+  videoType: 'Type',
+  tags: 'Tags',
+  eventName: 'Event',
+};
+
 export function DetailPanel({
   api,
   ids,
@@ -65,12 +74,21 @@ export function DetailPanel({
         if (cancelled) return;
         setDetails(loaded);
         setValues(bulk ? commonValues(loaded) : fromDetail(loaded[0]!));
-        if (!bulk) setSuggestions(await api.listSuggestions(ids[0]!));
         queueMicrotask(() => first.current?.focus());
       })
       .catch((e) => {
         if (!cancelled) setError(message(e));
       });
+    if (!bulk) {
+      void api
+        .listSuggestions(ids[0]!)
+        .then((loaded) => {
+          if (!cancelled) setSuggestions(loaded);
+        })
+        .catch((e) => {
+          if (!cancelled) setError(message(e));
+        });
+    }
     return () => {
       cancelled = true;
     };
@@ -78,6 +96,8 @@ export function DetailPanel({
   async function acceptSuggestion(suggestion: CatalogSuggestion) {
     if (
       suggestionBusy ||
+      dirty.size > 0 ||
+      saving ||
       !detail ||
       (!suggestion.valueId && ['style', 'instructors', 'tags'].includes(suggestion.field))
     )
@@ -112,7 +132,11 @@ export function DetailPanel({
     try {
       setSuggestionBusy(key);
       await api.dismissSuggestion(detail.id, suggestion.field, suggestion.value);
-      setSuggestions((current) => current.filter((item) => item !== suggestion));
+      setSuggestions((current) =>
+        current.filter(
+          (item) => item.field !== suggestion.field || item.value !== suggestion.value,
+        ),
+      );
     } catch (e) {
       setError(message(e));
     } finally {
@@ -168,7 +192,7 @@ export function DetailPanel({
     return [...new Set(out)];
   }
   async function save() {
-    if (saving) return;
+    if (saving || suggestionBusy) return;
     try {
       setError(null);
       setSaving(true);
@@ -331,19 +355,18 @@ export function DetailPanel({
               return (
                 <div className="catalog-suggestion" key={key}>
                   <span>
-                    <strong>
-                      {suggestion.field === 'videoType'
-                        ? 'Type'
-                        : suggestion.field === 'eventName'
-                          ? 'Event'
-                          : suggestion.field}
-                    </strong>
-                    : {suggestion.value} <small>from {suggestion.sources.join(', ')}</small>
+                    <strong>{suggestionLabels[suggestion.field]}</strong>: {suggestion.value}{' '}
+                    <small>from {suggestion.sources.join(', ')}</small>
                   </span>
                   <button
                     type="button"
                     onClick={() => void acceptSuggestion(suggestion)}
-                    disabled={suggestionBusy !== null}
+                    disabled={suggestionBusy !== null || dirty.size > 0 || saving}
+                    title={
+                      dirty.size > 0 || saving
+                        ? 'Save or cancel your edits to accept suggestions'
+                        : undefined
+                    }
                   >
                     Accept
                   </button>
@@ -641,7 +664,7 @@ export function DetailPanel({
         <button
           className="primary"
           onClick={() => void save()}
-          disabled={dirty.size === 0 || saving}
+          disabled={dirty.size === 0 || saving || suggestionBusy !== null}
         >
           {saving ? 'Saving…' : 'Save'}
         </button>

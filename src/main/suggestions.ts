@@ -40,17 +40,31 @@ export function listSuggestions(db: Database.Database, videoId: string): Catalog
   const locations = db
     .prepare(
       `
-    SELECT vl.path, vl.filename, vl.source_kind AS sourceKind
-    FROM video_locations vl WHERE vl.video_id=? ORDER BY vl.path
+    SELECT vl.path, vl.filename, vl.source_kind AS sourceKind, l.path AS libraryRoot,
+      (SELECT te.source_path FROM takeout_exports te
+       WHERE te.library_id=vl.library_id ORDER BY te.imported_at DESC LIMIT 1) AS takeoutRoot
+    FROM video_locations vl JOIN libraries l ON l.id=vl.library_id
+    WHERE vl.video_id=? ORDER BY vl.path
   `,
     )
-    .all(videoId) as { path: string; filename: string; sourceKind: string }[];
+    .all(videoId) as {
+    path: string;
+    filename: string;
+    sourceKind: string;
+    libraryRoot: string;
+    takeoutRoot: string | null;
+  }[];
   if (!locations.length) return [];
   const candidates: Candidate[] = [];
   for (const location of locations) {
     addCandidate(candidates, location.filename.replace(/\.[^.\\/]+$/, ''), 'filename');
-    const folder = path.dirname(location.path).split(/[\\/]/).filter(Boolean);
-    for (const part of folder) addCandidate(candidates, part, 'folder');
+    const root = location.sourceKind === 'takeout' ? location.takeoutRoot : location.libraryRoot;
+    if (root) {
+      const relative = path.relative(root, path.dirname(location.path));
+      if (relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`))
+        for (const part of relative.split(/[\\/]/).filter(Boolean))
+          addCandidate(candidates, part, 'folder');
+    }
   }
   const albums = db
     .prepare(
@@ -102,11 +116,13 @@ export function listSuggestions(db: Database.Database, videoId: string): Catalog
       ).map((x) => key(x.name)),
     );
   const result: CatalogSuggestion[] = [];
+  const existingInstructors = existing('instructors', 'video_instructors', 'instructor_id');
+  const existingTags = existing('tags', 'video_tags', 'tag_id');
   const seen = new Set<string>();
   const push = (field: SuggestionField, value: string, valueId?: string) => {
     const identity = `${field}\u0000${key(value)}`;
     if (seen.has(identity)) return;
-    if (dismissed.has(`${field}\u0000${key(value)}`)) return;
+    if (dismissed.has(identity)) return;
     const sources = sourceMap(value, field === 'eventName' ? ['folder', 'album'] : undefined);
     if (sources.length) {
       seen.add(identity);
@@ -119,25 +135,17 @@ export function listSuggestions(db: Database.Database, videoId: string): Catalog
   }[];
   if (!row.styleId)
     for (const item of specific(styles, candidates, true)) push('style', item.name, item.id);
-  else {
-    const current = db.prepare('SELECT name FROM styles WHERE id=?').get(row.styleId) as
-      { name: string } | undefined;
-    for (const item of specific(styles, candidates, true))
-      if (!current || key(current.name) !== key(item.name)) push('style', item.name, item.id);
-  }
   const instructors = db
     .prepare('SELECT id,name FROM instructors ORDER BY name COLLATE NOCASE')
     .all() as { id: string; name: string }[];
   for (const item of specific(instructors, candidates, false))
-    if (!existing('instructors', 'video_instructors', 'instructor_id').has(key(item.name)))
-      push('instructors', item.name, item.id);
+    if (!existingInstructors.has(key(item.name))) push('instructors', item.name, item.id);
   const tags = db.prepare('SELECT id,name FROM tags ORDER BY name COLLATE NOCASE').all() as {
     id: string;
     name: string;
   }[];
   for (const item of specific(tags, candidates, false))
-    if (!existing('tags', 'video_tags', 'tag_id').has(key(item.name)))
-      push('tags', item.name, item.id);
+    if (!existingTags.has(key(item.name))) push('tags', item.name, item.id);
   const typeAliases: Array<[string, string[]]> = [
     ['lesson', ['lesson']],
     ['demo', ['demo']],

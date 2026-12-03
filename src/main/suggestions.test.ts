@@ -27,7 +27,14 @@ afterEach(() => db?.close());
 describe('catalog suggestions', () => {
   it('uses filename and folders conservatively, preferring the longer style and never writes', () => {
     setup();
-    const before = db.prepare(`SELECT style_id,level,event_name FROM videos WHERE id='v'`).get();
+    const before = db
+      .prepare(
+        `SELECT style_id,level,event_name,video_type,
+          (SELECT group_concat(instructor_id) FROM video_instructors WHERE video_id='v') AS video_instructors,
+          (SELECT group_concat(tag_id) FROM video_tags WHERE video_id='v') AS video_tags
+         FROM videos WHERE id='v'`,
+      )
+      .get();
     const suggestions = listSuggestions(db, 'v');
     expect(suggestions).toEqual(
       expect.arrayContaining([
@@ -52,9 +59,16 @@ describe('catalog suggestions', () => {
     expect(suggestions).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ field: 'style', value: 'Zouk' })]),
     );
-    expect(db.prepare(`SELECT style_id,level,event_name FROM videos WHERE id='v'`).get()).toEqual(
-      before,
-    );
+    expect(
+      db
+        .prepare(
+          `SELECT style_id,level,event_name,video_type,
+            (SELECT group_concat(instructor_id) FROM video_instructors WHERE video_id='v') AS video_instructors,
+            (SELECT group_concat(tag_id) FROM video_tags WHERE video_id='v') AS video_tags
+           FROM videos WHERE id='v'`,
+        )
+        .get(),
+    ).toEqual(before);
   });
 
   it('reads Takeout albums, rejects loose substrings, and persists dismissal', () => {
@@ -77,9 +91,38 @@ describe('catalog suggestions', () => {
     expect(first).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ field: 'instructors', value: 'Ali' })]),
     );
-    const alice = first.find((item) => item.field === 'instructors' && item.value === 'Alice')!;
-    dismissSuggestion(db, 'v', alice.field, alice.value);
-    expect(listSuggestions(db, 'v')).not.toContainEqual(alice);
+    dismissSuggestion(db, 'v', 'instructors', 'Álíce');
+    expect(
+      listSuggestions(db, 'v').some(
+        (item) => item.field === 'instructors' && item.value === 'Alice',
+      ),
+    ).toBe(false);
+  });
+
+  it('does not use folders above the library or Takeout roots', () => {
+    setup();
+    db.prepare(`UPDATE libraries SET path='/Users/alice/Dance Festival Videos/library'`).run();
+    db.prepare(
+      `UPDATE video_locations SET path='/Users/alice/Dance Festival Videos/library/class/video.mp4', filename='video.mp4', path_key='/Users/alice/Dance Festival Videos/library/class/video.mp4' WHERE id='loc'`,
+    ).run();
+    expect(
+      listSuggestions(db, 'v').some(
+        (item) =>
+          (item.field === 'instructors' && item.value === 'Alice') ||
+          (item.field === 'eventName' && item.value === 'Dance Festival Videos'),
+      ),
+    ).toBe(false);
+  });
+
+  it('does not suggest a style when one is already set', () => {
+    setup();
+    db.prepare(`INSERT INTO styles(id,name,created_at) VALUES('current','Qwerty Dance',?)`).run(
+      now,
+    );
+    db.prepare(`INSERT INTO styles(id,name,created_at) VALUES('candidate','Qwerty',?)`).run(now);
+    db.prepare(`UPDATE video_locations SET filename='Qwerty Dance.mp4' WHERE id='loc'`).run();
+    db.prepare(`UPDATE videos SET style_id='current' WHERE id='v'`).run();
+    expect(listSuggestions(db, 'v').some((item) => item.field === 'style')).toBe(false);
   });
 
   it('accepts through the editor path so the change is undoable', () => {

@@ -13,6 +13,7 @@ import {
 import started from 'electron-squirrel-startup';
 import {
   IpcChannels,
+  suggestionFields,
   type AddLibrariesResult,
   type AppHealth,
   type RemoveLibraryResult,
@@ -162,13 +163,9 @@ function registerIpc(
   ipcMain.handle(
     IpcChannels.dismissSuggestion,
     (_event, id: unknown, field: unknown, value: unknown) => {
-      if (
-        !['style', 'instructors', 'level', 'videoType', 'tags', 'eventName'].includes(
-          field as string,
-        )
-      )
+      if (!suggestionFields.includes(field as (typeof suggestionFields)[number]))
         throw new Error('Invalid suggestion field.');
-      if (typeof value !== 'string' || value.trim().length === 0)
+      if (typeof value !== 'string' || value.trim().length === 0 || value.length > 512)
         throw new Error('Invalid suggestion value.');
       return service.dismissSuggestion(videoId(id), field as SuggestionField, value);
     },
