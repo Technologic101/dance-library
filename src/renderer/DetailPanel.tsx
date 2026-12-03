@@ -5,6 +5,7 @@ import {
   type BulkVideoUpdate,
   type CatalogValue,
   type CatalogValueKind,
+  type CatalogSuggestion,
   type DanceLibraryApi,
   type VideoDetails,
   type VideoUpdate,
@@ -31,6 +32,8 @@ export function DetailPanel({
   const [dirty, setDirty] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [suggestions, setSuggestions] = useState<CatalogSuggestion[]>([]);
+  const [suggestionBusy, setSuggestionBusy] = useState<string | null>(null);
   const first = useRef<HTMLInputElement>(null);
   const styleInput = useRef<HTMLInputElement>(null);
   const eventInput = useRef<HTMLInputElement>(null);
@@ -56,11 +59,13 @@ export function DetailPanel({
     setValues({});
     setDirty(new Set());
     setError(null);
+    setSuggestions([]);
     Promise.all(ids.map((id) => api.getVideoDetails(id)))
-      .then((loaded) => {
+      .then(async (loaded) => {
         if (cancelled) return;
         setDetails(loaded);
         setValues(bulk ? commonValues(loaded) : fromDetail(loaded[0]!));
+        if (!bulk) setSuggestions(await api.listSuggestions(ids[0]!));
         queueMicrotask(() => first.current?.focus());
       })
       .catch((e) => {
@@ -70,6 +75,50 @@ export function DetailPanel({
       cancelled = true;
     };
   }, [api, bulk, ids]);
+  async function acceptSuggestion(suggestion: CatalogSuggestion) {
+    if (
+      suggestionBusy ||
+      !detail ||
+      (!suggestion.valueId && ['style', 'instructors', 'tags'].includes(suggestion.field))
+    )
+      return;
+    const key = `${suggestion.field}:${suggestion.value}`;
+    try {
+      setSuggestionBusy(key);
+      const patch: VideoUpdate = {};
+      if (suggestion.field === 'style') patch.styleId = suggestion.valueId!;
+      else if (suggestion.field === 'instructors')
+        patch.instructorIds = [...detail.instructors.map((item) => item.id), suggestion.valueId!];
+      else if (suggestion.field === 'tags')
+        patch.tagIds = [...detail.tags.map((item) => item.id), suggestion.valueId!];
+      else if (suggestion.field === 'videoType')
+        patch.videoType = suggestion.value as VideoUpdate['videoType'];
+      else if (suggestion.field === 'level') patch.level = suggestion.value as VideoUpdate['level'];
+      else patch.eventName = suggestion.value;
+      const updated = await api.updateVideo(detail.id, patch);
+      if (updated.undoToken) await onSaved(1, updated.undoToken);
+      setDetails([updated]);
+      setValues(fromDetail(updated));
+      setSuggestions(await api.listSuggestions(detail.id));
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setSuggestionBusy(null);
+    }
+  }
+  async function dismissSuggestion(suggestion: CatalogSuggestion) {
+    if (!detail || suggestionBusy) return;
+    const key = `${suggestion.field}:${suggestion.value}`;
+    try {
+      setSuggestionBusy(key);
+      await api.dismissSuggestion(detail.id, suggestion.field, suggestion.value);
+      setSuggestions((current) => current.filter((item) => item !== suggestion));
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setSuggestionBusy(null);
+    }
+  }
   useEffect(() => {
     onDirtyChange(dirty.size > 0);
   }, [dirty, onDirtyChange]);
@@ -273,6 +322,46 @@ export function DetailPanel({
         </button>
       </div>
       <p className="shortcut-hint">Tab through fields · Ctrl/⌘S save · Esc cancel · rating 1–5</p>
+      {!bulk ? (
+        <section className="catalog-suggestions" aria-labelledby="suggestions-heading">
+          <h3 id="suggestions-heading">Suggestions</h3>
+          {suggestions.length ? (
+            suggestions.map((suggestion) => {
+              const key = `${suggestion.field}:${suggestion.value}`;
+              return (
+                <div className="catalog-suggestion" key={key}>
+                  <span>
+                    <strong>
+                      {suggestion.field === 'videoType'
+                        ? 'Type'
+                        : suggestion.field === 'eventName'
+                          ? 'Event'
+                          : suggestion.field}
+                    </strong>
+                    : {suggestion.value} <small>from {suggestion.sources.join(', ')}</small>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void acceptSuggestion(suggestion)}
+                    disabled={suggestionBusy !== null}
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void dismissSuggestion(suggestion)}
+                    disabled={suggestionBusy !== null}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              );
+            })
+          ) : (
+            <p>No pending suggestions.</p>
+          )}
+        </section>
+      ) : null}
       <div className="combo-field">
         <label htmlFor="catalog-title">Title</label>
         <input

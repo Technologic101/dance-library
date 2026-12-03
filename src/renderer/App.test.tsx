@@ -296,6 +296,8 @@ function api(overrides: Partial<NonNullable<typeof window.danceLibrary>> = {}) {
       lessonDemos: [],
       undoToken: 'undo-token',
     }),
+    listSuggestions: async () => [],
+    dismissSuggestion: async () => {},
     bulkUpdateVideos: async (ids) => ({
       changed: ids.length,
       requested: ids.length,
@@ -1741,6 +1743,7 @@ describe('App', () => {
       setPlaylistEntryLoop,
     });
     render(<App />);
+    await screen.findByRole('option', { name: 'Practice' });
     fireEvent.change(await screen.findByRole('combobox', { name: /Playlist/ }), {
       target: { value: 'playlist-1' },
     });

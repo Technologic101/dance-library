@@ -356,4 +356,35 @@ describe('catalog export', () => {
     await expect(exportCatalog(db, dangling, 'json', writer)).rejects.toThrow(/symbolic link/);
     db.close();
   });
+
+  it('refuses a path below a Takeout export root even when the root is not a library', () => {
+    const { db, root } = fixture();
+    const takeoutRoot = path.join(root, 'takeout-export');
+    fs.mkdirSync(takeoutRoot);
+    db.prepare(`INSERT INTO takeout_exports(id,source_path,imported_at) VALUES('export',?,?)`).run(
+      takeoutRoot,
+      '2026-01-01',
+    );
+    expect(() => assertSafeExportPath(db, path.join(takeoutRoot, 'catalog.json'))).toThrow(
+      /Takeout/,
+    );
+    db.close();
+  });
+
+  it('writes a same-directory temporary file and renames it over the destination', async () => {
+    const { db, root } = fixture();
+    const destination = path.join(root, 'catalog.json');
+    fs.writeFileSync(destination, 'old contents');
+    const rename = vi.spyOn(fs.promises, 'rename');
+    await exportCatalog(db, destination, 'json');
+    expect(rename).toHaveBeenCalledTimes(1);
+    const [temporary, finalPath] = rename.mock.calls[0]!;
+    expect(finalPath).toBe(destination);
+    expect(path.dirname(String(temporary))).toBe(path.dirname(destination));
+    expect(temporary).not.toBe(destination);
+    expect(fs.readFileSync(destination, 'utf8')).not.toBe('old contents');
+    expect(fs.existsSync(temporary)).toBe(false);
+    rename.mockRestore();
+    db.close();
+  });
 });

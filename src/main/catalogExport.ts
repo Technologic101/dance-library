@@ -333,7 +333,7 @@ export async function exportCatalog(
       `.${path.basename(destination)}.${process.pid}.${Date.now()}.tmp`,
     );
     try {
-      await fs.promises.writeFile(temporary, contents, 'utf8');
+      await fs.promises.writeFile(temporary, contents, { encoding: 'utf8', flag: 'wx' });
       await fs.promises.rename(temporary, destination);
     } finally {
       await fs.promises.rm(temporary, { force: true });
