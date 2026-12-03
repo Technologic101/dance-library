@@ -17,6 +17,7 @@ import type {
   VideoUpdate,
   TakeoutImportResult,
   ConsolidationReport,
+  SuggestionField,
 } from '../shared/api';
 import { createCatalogEditor } from './catalogEditing';
 import { createScanDeps } from './indexer/fsDeps';
@@ -25,6 +26,7 @@ import { emptyScanSummary, mergeScanSummary, scanLibrary, type ScanDeps } from '
 import { applyTakeoutMetadata, consolidationReport, takeoutResult } from './takeoutService';
 import { createCopyPlanner, persistTakeoutSnapshot, type PlannerFs } from './copyPlanner';
 import { pathsOverlapLexicallyOrPhysically } from './pathClassification';
+import { dismissSuggestion, listSuggestions } from './suggestions';
 
 type ScanListener = (progress: ScanProgress) => void;
 
@@ -91,6 +93,13 @@ export function createLibraryService(
 
     getVideoDetails(id: string) {
       return editor.getVideoDetails(repo.resolveVideoId(id));
+    },
+    listSuggestions(id: string) {
+      return listSuggestions(db, repo.resolveVideoId(id));
+    },
+    dismissSuggestion(id: string, field: SuggestionField, value: string) {
+      dismissSuggestion(db, repo.resolveVideoId(id), field, value);
+      return Promise.resolve();
     },
     updateVideo(id: string, patch: VideoUpdate) {
       return Promise.resolve(editor.updateVideo(repo.resolveVideoId(id), patch));

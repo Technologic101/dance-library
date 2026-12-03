@@ -40,6 +40,8 @@ export const IpcChannels = {
   setManagedLibraryPath: 'copy-planner:library-path:set',
   buildCopyDryRunPlan: 'copy-planner:build',
   exportCatalog: 'catalog:export',
+  listSuggestions: 'catalog:suggestions:list',
+  dismissSuggestion: 'catalog:suggestions:dismiss',
 } as const;
 
 export type DatabaseHealth = {
@@ -199,6 +201,21 @@ export type VideoScalarPatch = {
 export type VideoUpdate = VideoScalarPatch & {
   instructorIds?: string[];
   tagIds?: string[];
+};
+export const suggestionFields = [
+  'style',
+  'instructors',
+  'level',
+  'videoType',
+  'tags',
+  'eventName',
+] as const;
+export type SuggestionField = (typeof suggestionFields)[number];
+export type CatalogSuggestion = {
+  field: SuggestionField;
+  value: string;
+  valueId?: string;
+  sources: ('filename' | 'folder' | 'album')[];
 };
 export type BulkVideoUpdate = VideoScalarPatch & {
   addInstructorIds?: string[];
@@ -390,6 +407,8 @@ export type DanceLibraryApi = {
   buildCopyDryRunPlan: () => Promise<CopyDryRunPlan>;
   /** Opens a native save dialog and exports every video, including excluded videos. */
   exportCatalog: (format: ExportFormat) => Promise<ExportResult>;
+  listSuggestions: (videoId: string) => Promise<CatalogSuggestion[]>;
+  dismissSuggestion: (videoId: string, field: SuggestionField, value: string) => Promise<void>;
   onScanProgress: (listener: (progress: ScanProgress) => void) => () => void;
   getPlaybackSource: (videoId: string) => Promise<PlaybackSource>;
   listBookmarks: (videoId: string) => Promise<Bookmark[]>;

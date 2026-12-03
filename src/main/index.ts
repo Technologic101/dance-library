@@ -13,6 +13,7 @@ import {
 import started from 'electron-squirrel-startup';
 import {
   IpcChannels,
+  suggestionFields,
   type AddLibrariesResult,
   type AppHealth,
   type RemoveLibraryResult,
@@ -23,6 +24,7 @@ import {
   type VideoListPage,
   type ExportFormat,
   type ExportResult,
+  type SuggestionField,
 } from '../shared/api';
 import { parseVideoQuery } from '../shared/search';
 import { collectHealth } from './health';
@@ -154,6 +156,19 @@ function registerIpc(
   );
   ipcMain.handle(IpcChannels.updateVideo, (_event, id: unknown, patch: unknown) =>
     service.updateVideo(videoId(id), parseVideoUpdate(patch, false)),
+  );
+  ipcMain.handle(IpcChannels.listSuggestions, (_event, id: unknown) =>
+    service.listSuggestions(videoId(id)),
+  );
+  ipcMain.handle(
+    IpcChannels.dismissSuggestion,
+    (_event, id: unknown, field: unknown, value: unknown) => {
+      if (!suggestionFields.includes(field as (typeof suggestionFields)[number]))
+        throw new Error('Invalid suggestion field.');
+      if (typeof value !== 'string' || value.trim().length === 0 || value.length > 512)
+        throw new Error('Invalid suggestion value.');
+      return service.dismissSuggestion(videoId(id), field as SuggestionField, value);
+    },
   );
   ipcMain.handle(IpcChannels.bulkUpdateVideos, (_event, ids: unknown, patch: unknown) =>
     service.bulkUpdateVideos(videoIds(ids), parseVideoUpdate(patch, true)),

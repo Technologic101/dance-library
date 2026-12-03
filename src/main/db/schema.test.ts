@@ -53,6 +53,7 @@ describe('catalog schema', () => {
       '009_takeout',
       '010_location_verification',
       '011_copy_planning',
+      '012_suggestion_dismissals',
     ]);
     for (const name of [
       'Kizomba Fusion',
@@ -79,6 +80,7 @@ describe('catalog schema', () => {
       '009_takeout',
       '010_location_verification',
       '011_copy_planning',
+      '012_suggestion_dismissals',
     ]);
     expect(migrate(db)).toEqual([]);
 
@@ -106,6 +108,7 @@ describe('catalog schema', () => {
       'playlists',
       'schema_migrations',
       'styles',
+      'suggestion_dismissals',
       'tags',
       'takeout_export_files',
       'takeout_exports',
@@ -175,6 +178,7 @@ describe('catalog schema', () => {
       '009_takeout',
       '010_location_verification',
       '011_copy_planning',
+      '012_suggestion_dismissals',
     ]);
     const video = db.prepare(`SELECT title, notes, favorite, excluded FROM videos`).get() as {
       title: string;
@@ -266,6 +270,7 @@ describe('catalog schema', () => {
       '009_takeout',
       '010_location_verification',
       '011_copy_planning',
+      '012_suggestion_dismissals',
     ]);
     const repo = createRepository(db);
     expect(repo.listVideoSummaries({ text: 'kizomba' }).map((item) => item.id)).toEqual(['vid']);
