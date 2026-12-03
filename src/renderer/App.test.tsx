@@ -1329,7 +1329,7 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add folder' }));
 
     expect(await screen.findByText(/2 errors and 1 offline folders/)).toBeTruthy();
-    expect(screen.getByText(/That folder is already in the library/)).toBeTruthy();
+    expect(await screen.findByText(/That folder is already in the library/)).toBeTruthy();
     const openReport = screen.getByRole('button', { name: 'Open report' });
     fireEvent.click(openReport);
     expect(await screen.findByText(/Import summary:/)).toBeTruthy();
