@@ -28,6 +28,7 @@ import {
 } from '../shared/api';
 import { parseVideoQuery } from '../shared/search';
 import { collectHealth } from './health';
+import { initAutoUpdate } from './autoUpdate';
 import { createLibraryService, type LibraryService } from './libraryService';
 import { catalogPath, openCatalog } from './db/catalog';
 import { handleThumbProtocol } from './thumbsProtocol';
@@ -407,6 +408,8 @@ void app.whenReady().then(async () => {
   handleThumbProtocol(thumbsDir);
   handleMediaProtocol(catalogDb);
   registerIpc(service, practice, catalogDb);
+
+  await initAutoUpdate();
 
   if (importPath) {
     try {

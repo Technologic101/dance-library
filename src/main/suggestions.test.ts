@@ -114,6 +114,18 @@ describe('catalog suggestions', () => {
     ).toBe(false);
   });
 
+  it('suggests social dance from its filename alias', () => {
+    setup();
+    db.prepare(
+      `UPDATE video_locations SET filename='social_dance.mp4', path='/fixture/social_dance.mp4', path_key='/fixture/social_dance.mp4' WHERE id='loc'`,
+    ).run();
+    expect(listSuggestions(db, 'v')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ field: 'videoType', value: 'social dance' }),
+      ]),
+    );
+  });
+
   it('does not suggest a style when one is already set', () => {
     setup();
     db.prepare(`INSERT INTO styles(id,name,created_at) VALUES('current','Qwerty Dance',?)`).run(

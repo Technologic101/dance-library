@@ -55,6 +55,64 @@ function renderPanel(api: DanceLibraryApi, ids = ['video-1'], onSaved = vi.fn(as
 afterEach(() => cleanup());
 
 describe('DetailPanel suggestions', () => {
+  it('keeps text typed while an accept is in flight', async () => {
+    let resolveUpdate: ((value: VideoDetails & { undoToken: string }) => void) | undefined;
+    const updateVideo = vi.fn(
+      () =>
+        new Promise<VideoDetails & { undoToken: string }>((resolve) => {
+          resolveUpdate = resolve;
+        }),
+    );
+    const { api } = makeApi();
+    api.updateVideo = updateVideo;
+    renderPanel(api);
+    const accept = await screen.findByRole('button', { name: 'Accept' });
+    fireEvent.click(accept);
+    const notes = await screen.findByLabelText('Notes');
+    fireEvent.change(notes, { target: { value: 'Typed during accept' } });
+    resolveUpdate!({
+      ...baseDetail,
+      instructors: [...baseDetail.instructors, { id: 'alice', name: 'Alice' }],
+      undoToken: 'undo-token',
+    });
+    await waitFor(() => expect((notes as HTMLTextAreaElement).value).toBe('Typed during accept'));
+  });
+
+  it('keeps an accepted value when history reload fails, so the next accept merges it', async () => {
+    const bob: CatalogSuggestion = { ...suggestion, value: 'Bob', valueId: 'bob' };
+    const updateVideo = vi.fn(async (_id: string, patch: { instructorIds?: string[] }) => ({
+      ...baseDetail,
+      instructors: (patch.instructorIds ?? []).map((id) => ({
+        id,
+        name: id === 'alice' ? 'Alice' : 'Bob',
+      })),
+      undoToken: 'undo-token',
+    }));
+    const listSuggestions = vi
+      .fn()
+      .mockResolvedValueOnce([suggestion, bob])
+      .mockResolvedValueOnce([bob])
+      .mockResolvedValueOnce([]);
+    const api = {
+      getVideoDetails: vi.fn(async () => baseDetail),
+      listSuggestions,
+      updateVideo,
+      dismissSuggestion: vi.fn(async () => {}),
+    } as unknown as DanceLibraryApi;
+    const onSaved = vi.fn(async () => {
+      throw new Error('reload failed');
+    });
+    renderPanel(api, ['video-1'], onSaved);
+    const acceptButtons = await screen.findAllByRole('button', { name: 'Accept' });
+    fireEvent.click(acceptButtons[0]!);
+    await screen.findByText(/Bob/);
+    fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
+    await waitFor(() => expect(updateVideo).toHaveBeenCalledTimes(2));
+    expect(updateVideo.mock.calls[1]?.[1]).toEqual({
+      instructorIds: ['existing', 'alice', 'bob'],
+    });
+  });
+
   it('does not accept while notes are dirty and preserves the typed notes', async () => {
     const { api, updateVideo } = makeApi();
     renderPanel(api);

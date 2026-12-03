@@ -116,9 +116,20 @@ export function DetailPanel({
       else if (suggestion.field === 'level') patch.level = suggestion.value as VideoUpdate['level'];
       else patch.eventName = suggestion.value;
       const updated = await api.updateVideo(detail.id, patch);
-      if (updated.undoToken) await onSaved(1, updated.undoToken);
       setDetails([updated]);
-      setValues(fromDetail(updated));
+      setValues((current) => {
+        const reloaded = fromDetail(updated);
+        for (const key of dirty) reloaded[key] = current[key];
+        return reloaded;
+      });
+      if (updated.undoToken) {
+        try {
+          await onSaved(1, updated.undoToken);
+        } catch (e) {
+          if (mounted.current)
+            setError(`Saved, but the change could not be recorded in history: ${message(e)}`);
+        }
+      }
       setSuggestions(await api.listSuggestions(detail.id));
     } catch (e) {
       setError(message(e));

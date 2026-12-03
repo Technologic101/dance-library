@@ -61,7 +61,12 @@ export function listSuggestions(db: Database.Database, videoId: string): Catalog
     const root = location.sourceKind === 'takeout' ? location.takeoutRoot : location.libraryRoot;
     if (root) {
       const relative = path.relative(root, path.dirname(location.path));
-      if (relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`))
+      if (
+        relative !== '' &&
+        !path.isAbsolute(relative) &&
+        relative !== '..' &&
+        !relative.startsWith(`..${path.sep}`)
+      )
         for (const part of relative.split(/[\\/]/).filter(Boolean))
           addCandidate(candidates, part, 'folder');
     }
