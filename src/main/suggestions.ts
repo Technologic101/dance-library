@@ -36,6 +36,18 @@ function specific(
   return longest ? [longest] : [];
 }
 
+export function isSafeRelativePath(
+  relative: string,
+  pathApi: Pick<typeof path, 'isAbsolute' | 'sep'> = path,
+): boolean {
+  return (
+    relative !== '' &&
+    !pathApi.isAbsolute(relative) &&
+    relative !== '..' &&
+    !relative.startsWith(`..${pathApi.sep}`)
+  );
+}
+
 export function listSuggestions(db: Database.Database, videoId: string): CatalogSuggestion[] {
   const locations = db
     .prepare(
@@ -61,7 +73,7 @@ export function listSuggestions(db: Database.Database, videoId: string): Catalog
     const root = location.sourceKind === 'takeout' ? location.takeoutRoot : location.libraryRoot;
     if (root) {
       const relative = path.relative(root, path.dirname(location.path));
-      if (relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`))
+      if (isSafeRelativePath(relative))
         for (const part of relative.split(/[\\/]/).filter(Boolean))
           addCandidate(candidates, part, 'folder');
     }

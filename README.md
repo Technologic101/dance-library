@@ -2,7 +2,7 @@
 
 A small desktop app for cataloging a personal dance video library (zouk, kizomba and other social styles): lessons, post-lesson demos, social dances and performances. It indexes videos where they already live, on a local or external drive and in a Google Photos Takeout export, helps consolidate them into one library, and gives a fast way to find, tag and practice with them. Intended to be open source and installable by anyone, with no Python, Node or other setup required.
 
-> Status: Phases 0–4 are implemented. Phase 4 adds secure source playback, practice controls, timestamp bookmarks, and playlists. Phases 5–6 are not built. Auto-update is not active.
+> Status: Phases 0–6 are implemented, including Takeout import, consolidation reporting, a copy dry-run plan, CSV/JSON export, and rule-based suggestions. The app currently produces a copy dry-run plan only; copy execution is not built. Auto-update remains disabled; v1.0 has not been published and the license is still undecided.
 
 ## Developer setup
 
@@ -34,7 +34,7 @@ It stores references and metadata only. The app never moves, modifies, or delete
 
 ffmpeg comes from `ffmpeg-static`, and ffprobe from `@ffprobe-installer/ffprobe`. The packager unpacks both from the asar archive so the installed app can execute them. The Linux installer is a `.deb`. An RPM is not built: `electron-installer-redhat` fails on the `rpmbuild` shipped with GitHub-hosted Ubuntu. macOS is a `.zip` of the app. The DMG tool needs a native module that is not compiled while install scripts are disabled. Windows is a Squirrel setup executable. The ffmpeg binary is GPL-3.0-or-later and ffprobe is LGPL-2.1. The project license is still undecided (Phase 6) and has to stay compatible with that before a public release.
 
-Installers are unsigned. Windows SmartScreen and macOS Gatekeeper will warn. Nothing in this repo sets a code-signing certificate, an update feed, or a Forge publisher. GitHub Actions (`.github/workflows/ci.yml`) runs lint, tests, and `npm run make` on Linux, Windows, and macOS, and uploads the unsigned installers as workflow artifacts. It does not create GitHub Releases.
+Installers are unsigned. Windows SmartScreen and macOS Gatekeeper will warn. The updater path is wired but disabled, and no update check runs until a release is approved. Nothing in this repo sets a code-signing certificate or a Forge publisher. GitHub Actions (`.github/workflows/ci.yml`) runs lint, tests, and `npm run make` on Linux, Windows, and macOS, and uploads the unsigned installers as workflow artifacts. It does not create GitHub Releases.
 
 ### Download a build from CI
 
@@ -62,24 +62,28 @@ DANCE_LIBRARY_USER_DATA=/tmp/dance-library-data \
 ./path/to/dance-library
 ```
 
+![Library window showing generated sample videos](docs/screenshots/library.png)
+
+The screenshot uses generated test-pattern sample videos, never a personal library. In a graphical development session, `node scripts/capture-screenshot.cjs` regenerates it under `docs/screenshots/`.
+
 ## Why a custom app
 
 Generic photo tools (Immich was considered) handle import and search well, but they aren't lesson-aware: no instructor/level/style fields, no in-video bookmarks, and no practice features like mirroring or slow loops. They also need a Docker server. This app installs like any desktop app and runs entirely on your own computer.
 
 ## Principles
 
-- **References, not copies.** The catalog stores file paths and metadata only. Source videos are never modified, moved or deleted by the indexer.
+- **References, not copies.** The catalog stores file paths and metadata only. Source videos are never modified, moved or deleted by the indexer. The app currently produces a copy dry-run plan only; copy execution is not built. Any future copy feature will require explicit approval and will never delete.
 - **Data isn't locked in.** One SQLite file plus a thumbnails folder, with CSV/JSON export.
-- **Any file reorganization is opt-in.** Shown as a dry-run plan first, applied only after explicit approval, and reversible through an undo log. Never deletes.
+- **Any file reorganization is opt-in.** The app currently shows a dry-run plan only; copy execution is not built. Any future copy feature will require explicit approval and will never delete.
 
-## Planned features (v1)
+## v1 feature set
 
 1. **Indexer** - recursively scans configured source folders (backup drive and extracted Takeout). Records size, a fast partial content hash, capture date (from video metadata, Takeout JSON sidecars or filename patterns, falling back to file time), duration, resolution and a thumbnail. The same content is one catalog item with one or more file locations, so a duplicate file is another location rather than another item. A partial hash proposes the match. A full-content hash confirms it when the partial hash does not already cover the whole file, and that full hash is stored when a large file is first indexed so a later move can still be recognized if the old copy is gone. The user can exclude an item without deleting the file, and a later scan leaves it excluded until the user restores it. Re-scans are incremental.
 2. **Editable metadata** - video type (lesson, demo, social dance, performance), dance style, instructor(s), level, event/workshop, free tags, notes, rating and favorite, with bulk edit. A lesson and its demo from the same class can be linked. Tag suggestions come from folder names, Takeout album names and filenames, and the user confirms them.
 3. **Browse and search** - thumbnail grid and list views, a search box, and filters for date range, video type, style, instructor, level, tags, duration, source and favorites. Pick several videos into a practice playlist.
 4. **Practice player** - speed control (0.25x to 2x), mirror toggle, A-B loop, and searchable timestamp bookmarks inside a video ("basic step at 3:12").
-5. **Consolidation report** - matches duplicates by content (not filename) across sources and lists videos found in both places, only on the drive, and only in Google, so only the Google-only ones need copying to the drive. Copies happen only after approval; the app never deletes.
-6. **Export** - CSV and JSON export of the whole catalog.
+5. **Consolidation report** - matches duplicates by content (not filename) across sources and lists videos found in both places, only on the drive, and only in Google. The app currently produces a copy dry-run plan with proposed destinations; copy execution is not built. Any future copy feature will require explicit approval and will never delete.
+6. **Export** - CSV and JSON export of the whole catalog. Rule-based suggestions can be accepted or dismissed.
 
 ## Planned for v1.1
 
@@ -106,7 +110,7 @@ Generic photo tools (Immich was considered) handle import and search well, but t
 - **React + Vite** for the UI in the renderer process; it talks to the main process only through a small preload API over IPC.
 - **better-sqlite3** in the main process, with SQLite full-text search for titles, tags, notes and bookmarks (Drizzle optional for typed queries and migrations).
 
-- **Electron Forge** builds the Windows installer and macOS app and rebuilds native modules for Electron. Auto-updates come from GitHub Releases through Electron's free update service.
+- **Electron Forge** builds the Windows installer and macOS app and rebuilds native modules for Electron. When enabled in a future release, auto-updates will use Electron's free update service for GitHub Releases from `Technologic101/dance-library`; the switch is currently off and startup does not check for updates.
 - **Unsigned builds at first** (Windows SmartScreen and macOS Gatekeeper will warn on install); code signing gets added once the app has real users.
 
 ## Catalog fields
@@ -143,9 +147,9 @@ Metadata saves have a session-only, 20-step LIFO undo history. Use the save noti
 
 Select one video and press **P** or **Enter**, or choose **Play**. In the player: **Space/K** plays or pauses; **J/L** and **Left/Right** seek 5 seconds; **Shift+Left/Right** seeks 1 second; **,/.** steps one indexed frame (1/30 second when frame rate is unknown); **[/]** or **-/=** changes speed; **1** resets to 1x; **M** mirrors; **A/B** sets a loop (B must be after A); **Shift+A** or **\\** clears it; **Ctrl/⌘B** adds a bookmark; **N/P** (with or without Shift) moves through a playing playlist; and **Escape** closes. Playlist entries without a saved A–B segment advance when playback ends. Segmented entries loop until Next is used. Entry order can be changed with the arrow buttons or **Alt+Up/Down**, and playlist deletion removes catalog data only—never video files. Exact catalog symlinks are allowed after resolving to a regular file, including a target outside the library root; URL paths can never select an arbitrary target. Multiple byte ranges are rejected with 416. Source videos are opened read-only and are never changed.
 
-**Phase 5 - Google Photos Takeout and consolidation.** Import extracted Takeout (one zip at a time), reading JSON sidecars for dates and albums. The catalog already groups identical files as one video with several locations. The consolidation report lists videos found in both places, only on the drive, and only in Google, so only the Google-only ones need copying to the drive. Copies happen only after approval. The app never deletes. _Done when:_ a sample Takeout reconciles correctly against a sample drive.
+**Phase 5 - Google Photos Takeout and consolidation.** Import extracted Takeout (one zip at a time), reading JSON sidecars for dates and albums. The catalog already groups identical files as one video with several locations. The consolidation report lists videos found in both places, only on the drive, and only in Google. The app currently produces a copy dry-run plan showing proposed copies; copy execution is not built. Any future copy feature will require explicit approval and will never delete. _Done when:_ a sample Takeout reconciles correctly against a sample drive.
 
-**Phase 6 - Suggestions, export and release.** Rule-based suggestions from filenames, folders and albums with one-click accept or dismiss; CSV and JSON export; auto-update via GitHub Releases; README, screenshots and license for open-sourcing. _Done when:_ v1.0 is published as an unsigned release.
+**Phase 6 - Suggestions, export and release preparation.** Rule-based suggestions from filenames, folders and albums with one-click accept or dismiss; CSV and JSON export; and an auto-update path for GitHub Releases that is wired but disabled. README and app documentation are refreshed; only the license and publishing remain release-preparation work. _Done when:_ v1.0 is approved and published as an unsigned release.
 
 **v1.1 and later.** Highlight export and cropping; optional AI suggestions with the user's own API key; folder-organization proposals (dry run, approval, undo log); phone access on the home network; code signing.
 
