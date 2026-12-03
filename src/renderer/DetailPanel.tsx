@@ -39,6 +39,7 @@ export function DetailPanel({
   const [details, setDetails] = useState<VideoDetails[]>([]);
   const [values, setValues] = useState<Values>({});
   const [dirty, setDirty] = useState<Set<string>>(new Set());
+  const dirtyRef = useRef<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [suggestions, setSuggestions] = useState<CatalogSuggestion[]>([]);
@@ -66,6 +67,7 @@ export function DetailPanel({
     let cancelled = false;
     setDetails([]);
     setValues({});
+    dirtyRef.current = new Set();
     setDirty(new Set());
     setError(null);
     setSuggestions([]);
@@ -94,6 +96,7 @@ export function DetailPanel({
     };
   }, [api, bulk, ids]);
   async function acceptSuggestion(suggestion: CatalogSuggestion) {
+    setError(null);
     if (
       suggestionBusy ||
       dirty.size > 0 ||
@@ -119,7 +122,7 @@ export function DetailPanel({
       setDetails([updated]);
       setValues((current) => {
         const reloaded = fromDetail(updated);
-        for (const key of dirty) reloaded[key] = current[key];
+        for (const key of dirtyRef.current) reloaded[key] = current[key];
         return reloaded;
       });
       if (updated.undoToken) {
@@ -160,13 +163,18 @@ export function DetailPanel({
   const detail = details[0];
   function set(key: string, value: unknown) {
     setValues((v) => ({ ...v, [key]: value }));
-    setDirty((d) => new Set(d).add(key));
+    setDirty((d) => {
+      const next = new Set(d).add(key);
+      dirtyRef.current = next;
+      return next;
+    });
   }
   function leaveUnchanged(key: string, input: HTMLElement | null) {
     setValues((current) => ({ ...current, [key]: commonValues(details)[key] }));
     setDirty((current) => {
       const next = new Set(current);
       next.delete(key);
+      dirtyRef.current = next;
       return next;
     });
     queueMicrotask(() => input?.focus());
@@ -176,6 +184,7 @@ export function DetailPanel({
     setDirty((current) => {
       const next = new Set(current);
       next.delete(key);
+      dirtyRef.current = next;
       return next;
     });
   }
@@ -308,6 +317,7 @@ export function DetailPanel({
             setDirty((d) => {
               const n = new Set(d);
               n.delete(key);
+              dirtyRef.current = n;
               return n;
             });
           } else
@@ -612,6 +622,7 @@ export function DetailPanel({
                 setDirty((d) => {
                   const next = new Set(d);
                   next.delete('favorite');
+                  dirtyRef.current = next;
                   return next;
                 });
               else set('favorite', e.target.value === 'true');

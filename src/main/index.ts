@@ -409,7 +409,11 @@ void app.whenReady().then(async () => {
   handleMediaProtocol(catalogDb);
   registerIpc(service, practice, catalogDb);
 
-  await initAutoUpdate();
+  try {
+    await initAutoUpdate();
+  } catch (error) {
+    console.error('[dance-library] auto-update initialization failed', error);
+  }
 
   if (importPath) {
     try {

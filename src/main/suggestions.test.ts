@@ -1,8 +1,9 @@
+import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { migrate } from './db/migrate';
 import { createCatalogEditor } from './catalogEditing';
-import { dismissSuggestion, listSuggestions } from './suggestions';
+import { dismissSuggestion, isSafeRelativePath, listSuggestions } from './suggestions';
 
 let db: Database.Database;
 const now = '2026-01-01T00:00:00.000Z';
@@ -25,6 +26,11 @@ function setup() {
 afterEach(() => db?.close());
 
 describe('catalog suggestions', () => {
+  it('rejects relative paths that cross Windows drives', () => {
+    const relative = path.win32.relative('C:\\library', 'D:\\other\\video.mp4');
+    expect(isSafeRelativePath(relative, path.win32)).toBe(false);
+  });
+
   it('uses filename and folders conservatively, preferring the longer style and never writes', () => {
     setup();
     const before = db

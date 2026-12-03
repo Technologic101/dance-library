@@ -2,7 +2,7 @@
 
 A small desktop app for cataloging a personal dance video library (zouk, kizomba and other social styles): lessons, post-lesson demos, social dances and performances. It indexes videos where they already live, on a local or external drive and in a Google Photos Takeout export, helps consolidate them into one library, and gives a fast way to find, tag and practice with them. Intended to be open source and installable by anyone, with no Python, Node or other setup required.
 
-> Status: Phases 0–6 are implemented, including Takeout import, consolidation reporting, copy dry-run planning, CSV/JSON export, and rule-based suggestions. Auto-update is wired to GitHub Releases but remains disabled; v1.0 has not been published and the license is still undecided.
+> Status: Phases 0–6 are implemented, including Takeout import, consolidation reporting, a copy dry-run plan, CSV/JSON export, and rule-based suggestions. The app currently produces a copy dry-run plan only; copy execution is not built. Auto-update remains disabled; v1.0 has not been published and the license is still undecided.
 
 ## Developer setup
 
@@ -72,9 +72,9 @@ Generic photo tools (Immich was considered) handle import and search well, but t
 
 ## Principles
 
-- **References, not copies.** The catalog stores file paths and metadata only. Source videos are never modified, moved or deleted by the indexer. Consolidation produces a copy dry-run plan; copying requires explicit approval and never deletes.
+- **References, not copies.** The catalog stores file paths and metadata only. Source videos are never modified, moved or deleted by the indexer. The app currently produces a copy dry-run plan only; copy execution is not built. Any future copy feature will require explicit approval and will never delete.
 - **Data isn't locked in.** One SQLite file plus a thumbnails folder, with CSV/JSON export.
-- **Any file reorganization is opt-in.** Shown as a dry-run plan first and copied only after explicit approval. Never deletes.
+- **Any file reorganization is opt-in.** The app currently shows a dry-run plan only; copy execution is not built. Any future copy feature will require explicit approval and will never delete.
 
 ## v1 feature set
 
@@ -82,7 +82,7 @@ Generic photo tools (Immich was considered) handle import and search well, but t
 2. **Editable metadata** - video type (lesson, demo, social dance, performance), dance style, instructor(s), level, event/workshop, free tags, notes, rating and favorite, with bulk edit. A lesson and its demo from the same class can be linked. Tag suggestions come from folder names, Takeout album names and filenames, and the user confirms them.
 3. **Browse and search** - thumbnail grid and list views, a search box, and filters for date range, video type, style, instructor, level, tags, duration, source and favorites. Pick several videos into a practice playlist.
 4. **Practice player** - speed control (0.25x to 2x), mirror toggle, A-B loop, and searchable timestamp bookmarks inside a video ("basic step at 3:12").
-5. **Consolidation report** - matches duplicates by content (not filename) across sources and lists videos found in both places, only on the drive, and only in Google, so only the Google-only ones need copying to the drive. A copy dry-run plan shows proposed destinations; copies happen only after approval and the app never deletes.
+5. **Consolidation report** - matches duplicates by content (not filename) across sources and lists videos found in both places, only on the drive, and only in Google. The app currently produces a copy dry-run plan with proposed destinations; copy execution is not built. Any future copy feature will require explicit approval and will never delete.
 6. **Export** - CSV and JSON export of the whole catalog. Rule-based suggestions can be accepted or dismissed.
 
 ## Planned for v1.1
@@ -147,9 +147,9 @@ Metadata saves have a session-only, 20-step LIFO undo history. Use the save noti
 
 Select one video and press **P** or **Enter**, or choose **Play**. In the player: **Space/K** plays or pauses; **J/L** and **Left/Right** seek 5 seconds; **Shift+Left/Right** seeks 1 second; **,/.** steps one indexed frame (1/30 second when frame rate is unknown); **[/]** or **-/=** changes speed; **1** resets to 1x; **M** mirrors; **A/B** sets a loop (B must be after A); **Shift+A** or **\\** clears it; **Ctrl/⌘B** adds a bookmark; **N/P** (with or without Shift) moves through a playing playlist; and **Escape** closes. Playlist entries without a saved A–B segment advance when playback ends. Segmented entries loop until Next is used. Entry order can be changed with the arrow buttons or **Alt+Up/Down**, and playlist deletion removes catalog data only—never video files. Exact catalog symlinks are allowed after resolving to a regular file, including a target outside the library root; URL paths can never select an arbitrary target. Multiple byte ranges are rejected with 416. Source videos are opened read-only and are never changed.
 
-**Phase 5 - Google Photos Takeout and consolidation.** Import extracted Takeout (one zip at a time), reading JSON sidecars for dates and albums. The catalog already groups identical files as one video with several locations. The consolidation report lists videos found in both places, only on the drive, and only in Google, so only the Google-only ones need copying to the drive. The copy dry-run plan shows proposed copies; copying happens only after approval. The app never deletes. _Done when:_ a sample Takeout reconciles correctly against a sample drive.
+**Phase 5 - Google Photos Takeout and consolidation.** Import extracted Takeout (one zip at a time), reading JSON sidecars for dates and albums. The catalog already groups identical files as one video with several locations. The consolidation report lists videos found in both places, only on the drive, and only in Google. The app currently produces a copy dry-run plan showing proposed copies; copy execution is not built. Any future copy feature will require explicit approval and will never delete. _Done when:_ a sample Takeout reconciles correctly against a sample drive.
 
-**Phase 6 - Suggestions, export and release preparation.** Rule-based suggestions from filenames, folders and albums with one-click accept or dismiss; CSV and JSON export; and an auto-update path for GitHub Releases that is wired but disabled. README and app documentation are refreshed; screenshots and license remain release-preparation work. _Done when:_ v1.0 is approved and published as an unsigned release.
+**Phase 6 - Suggestions, export and release preparation.** Rule-based suggestions from filenames, folders and albums with one-click accept or dismiss; CSV and JSON export; and an auto-update path for GitHub Releases that is wired but disabled. README and app documentation are refreshed; only the license and publishing remain release-preparation work. _Done when:_ v1.0 is approved and published as an unsigned release.
 
 **v1.1 and later.** Highlight export and cropping; optional AI suggestions with the user's own API key; folder-organization proposals (dry run, approval, undo log); phone access on the home network; code signing.
 

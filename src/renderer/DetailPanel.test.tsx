@@ -63,7 +63,7 @@ describe('DetailPanel suggestions', () => {
           resolveUpdate = resolve;
         }),
     );
-    const { api } = makeApi();
+    const { api, listSuggestions } = makeApi();
     api.updateVideo = updateVideo;
     renderPanel(api);
     const accept = await screen.findByRole('button', { name: 'Accept' });
@@ -75,7 +75,14 @@ describe('DetailPanel suggestions', () => {
       instructors: [...baseDetail.instructors, { id: 'alice', name: 'Alice' }],
       undoToken: 'undo-token',
     });
+    await waitFor(() => expect(listSuggestions).toHaveBeenCalledTimes(2));
     await waitFor(() => expect((notes as HTMLTextAreaElement).value).toBe('Typed during accept'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(updateVideo).toHaveBeenLastCalledWith('video-1', {
+        notes: 'Typed during accept',
+      }),
+    );
   });
 
   it('keeps an accepted value when history reload fails, so the next accept merges it', async () => {
@@ -106,6 +113,7 @@ describe('DetailPanel suggestions', () => {
     const acceptButtons = await screen.findAllByRole('button', { name: 'Accept' });
     fireEvent.click(acceptButtons[0]!);
     await screen.findByText(/Bob/);
+    await screen.findByText(/could not be recorded in history/);
     fireEvent.click(screen.getByRole('button', { name: 'Accept' }));
     await waitFor(() => expect(updateVideo).toHaveBeenCalledTimes(2));
     expect(updateVideo.mock.calls[1]?.[1]).toEqual({
